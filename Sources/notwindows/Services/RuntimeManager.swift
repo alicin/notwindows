@@ -66,6 +66,7 @@ final class RuntimeManager {
         try await Downloader.extract(archive, into: staging, members: [
             "*/Contents/Frameworks",
             "*/Contents/Resources/vulkan",
+            "*/Contents/SharedSupport/renderer",
             "*/Contents/Configure.app/Contents/Resources/cabextract",
         ])
 
@@ -74,6 +75,27 @@ final class RuntimeManager {
             throw CocoaError(.fileReadCorruptFile, userInfo: [NSLocalizedDescriptionKey: "The runtime archive has an unexpected layout."])
         }
         let contents = app.appendingPathComponent("Contents", isDirectory: true)
+        // The Template archive stores renderer components in SharedSupport,
+        // while notwindows expects them under Frameworks.
+        let sharedRenderer = contents.appendingPathComponent(
+            "SharedSupport/renderer",
+            isDirectory: true
+        )
+        let frameworkRenderer = contents.appendingPathComponent(
+            "Frameworks/renderer",
+            isDirectory: true
+        )
+
+        if sharedRenderer.exists {
+            try FileManager.default.createDirectory(
+                at: frameworkRenderer.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try FileManager.default.moveItem(
+                at: sharedRenderer,
+                to: frameworkRenderer
+            )
+        }
         let tools = contents.appendingPathComponent("Tools", isDirectory: true)
         try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
         let cabextract = contents.appendingPathComponent("Configure.app/Contents/Resources/cabextract")
