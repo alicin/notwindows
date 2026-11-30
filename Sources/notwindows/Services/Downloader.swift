@@ -41,6 +41,15 @@ enum Downloader {
             ["-xf", archive.path, "-C", directory.path] + members
         )
     }
+
+    /// Lists paths in a tarball so callers can avoid requesting optional members that are absent.
+    static func members(in archive: URL) async throws -> [String] {
+        let output = try await ProcessRunner.output(
+            URL(fileURLWithPath: "/usr/bin/tar"),
+            ["-tf", archive.path]
+        )
+        return output.split(whereSeparator: \.isNewline).map(String.init)
+    }
 }
 
 private final class ProgressDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
