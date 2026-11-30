@@ -168,7 +168,7 @@ struct Runtime: Hashable {
     var vulkanICDs: URL { contents.appendingPathComponent("Resources/vulkan/icd.d", isDirectory: true) }
     var tools: URL { contents.appendingPathComponent("Tools", isDirectory: true) }
 
-    var isValid: Bool { frameworks.exists && renderers.exists }
+    var isValid: Bool { frameworks.isDirectoryURL && renderers.isDirectoryURL && !components.isEmpty }
 
     func renderer(_ name: String) -> URL { renderers.appendingPathComponent(name, isDirectory: true) }
 
