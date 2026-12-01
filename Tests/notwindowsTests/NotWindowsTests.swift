@@ -123,6 +123,15 @@ struct MiscTests {
         #expect(EngineFamily(engineName: "wine-staging-11.18") == .wineStaging)
         #expect(EngineFamily(engineName: "wine-devel-11.18") == .wineDevel)
         #expect(EngineManager.engineName(forArchive: URL(fileURLWithPath: "/x/wine-devel-11.18-osx64.tar.xz")) == "wine-devel-11.18")
+        #expect(EngineManager.engineName(forArchive: URL(fileURLWithPath: "/x/wine-staging-11.21-macos-x64.tar.xz")) == "wine-staging-11.21")
+    }
+
+    @Test @MainActor func readsUpstreamCatalogNames() {
+        #expect(EngineManager.upstreamEngineName(forAsset: "wine-devel-11.21-macos-x64.tar.xz") == "wine-devel-11.21")
+        #expect(EngineManager.upstreamEngineName(forAsset: "wine-stable-11.0_1-macos-x64.tar.xz") == "wine-stable-11.0_1")
+        #expect(EngineManager.upstreamEngineName(forAsset: "wine-staging-11.18-osx64.tar.xz") == "wine-staging-11.18")
+        #expect(EngineManager.upstreamEngineName(forAsset: "wine-devel-11.23-macos-arm64.tar.xz") == nil)
+        #expect(EngineManager.upstreamEngineName(forAsset: "wine-devel-11.21-macos-x64.pkg") == nil)
     }
 
     @Test func suggestsNamesFromFolders() {

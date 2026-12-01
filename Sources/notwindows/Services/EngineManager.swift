@@ -101,9 +101,22 @@ final class EngineManager {
     /// Upstream Wine from Gcenx's macOS builds, named like "wine-staging-11.18".
     private static func wineBuildsCatalog() async throws -> [EngineCatalogItem] {
         let releases = try await Downloader.json([Release].self, from: URL(string: "https://api.github.com/repos/\(wineBuildsRepository)/releases?per_page=30")!)
-        return releases.flatMap(\.assets)
-            .filter { $0.name.hasPrefix("wine-") && $0.name.hasSuffix("-osx64.tar.xz") }
-            .map { EngineCatalogItem(name: String($0.name.dropLast("-osx64.tar.xz".count)), url: $0.browser_download_url, size: $0.size, isRecommended: false) }
+        return releases.flatMap(\.assets).compactMap { asset in
+            upstreamEngineName(forAsset: asset.name).map {
+                EngineCatalogItem(name: $0, url: asset.browser_download_url, size: asset.size, isRecommended: false)
+            }
+        }
+    }
+
+    /// Gcenx's Intel builds end in "-macos-x64" (older ones "-osx64"). ARM64 builds are skipped: they crash unless
+    /// signed with Apple's cross-architecture entitlement, and need an x86 emulator notwindows doesn't set up.
+    private static let upstreamArchSuffixes = ["-macos-x64", "-osx64"]
+
+    static func upstreamEngineName(forAsset name: String) -> String? {
+        guard name.hasPrefix("wine-"), name.hasSuffix(".tar.xz") else { return nil }
+        let base = String(name.dropLast(".tar.xz".count))
+        guard let suffix = upstreamArchSuffixes.first(where: { base.hasSuffix($0) }) else { return nil }
+        return String(base.dropLast(suffix.count))
     }
 
     /// Newest recommended engine from the catalog — what onboarding installs.
@@ -167,7 +180,9 @@ final class EngineManager {
             name = String(name.dropLast(suffix.count))
             break
         }
-        if name.hasPrefix("wine-"), name.hasSuffix("-osx64") { name = String(name.dropLast("-osx64".count)) }
+        if name.hasPrefix("wine-"), let suffix = upstreamArchSuffixes.first(where: { name.hasSuffix($0) }) {
+            name = String(name.dropLast(suffix.count))
+        }
         return name
     }
 }
