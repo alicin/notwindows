@@ -330,6 +330,11 @@ extension GameLibrary {
             } else {
                 await session.killAll()
             }
+            // The regular check takes seconds, to be sure a game isn't just restarting itself. Here it was told to stop.
+            if let run, sharesServer(game), let target = processTarget(for: game),
+               await WineProcesses.running(in: game.prefixURL, from: target).isEmpty {
+                finishRun(run, status: nil)
+            }
         }
     }
 

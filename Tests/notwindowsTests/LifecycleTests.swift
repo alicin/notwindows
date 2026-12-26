@@ -392,6 +392,16 @@ extension LibraryTests {
             #expect(await fake.wait(12) { isIdle(owner) && isIdle(twin) })
         }
 
+        @Test func stoppingInASharedPrefixEndsTheSessionAtOnce() async throws {
+            let owner = try fake.addGame("Owner")
+            let guest = try addGuest("Guest", exe: "guest.exe", in: owner)
+            library.play(guest.id)
+            #expect(await fake.wait { isRunning(guest) })
+            library.stop(guest.id)
+            #expect(await fake.wait(2) { isIdle(guest) })
+            #expect(library.game(guest.id)?.lastSession?.wasStopped == true)
+        }
+
         @Test func aBorrowerCanGoWhileTheOwnerRuns() async throws {
             let owner = try fake.addGame("Owner")
             let guest = try addGuest("Guest", exe: "guest.exe", in: owner)
