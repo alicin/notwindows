@@ -227,7 +227,7 @@ struct GameSettingsPage: View {
             ToggleRow(title: "Font smoothing", isOn: setting(\.fontSmoothing))
         }
 
-        FrameLimitCard(limit: setting(\.frameLimit), locked: frameLimitLock)
+        FrameLimitCard(limit: setting(\.frameLimit), display: isLimitedByDisplay ? .main : nil, locked: frameLimitLock)
 
         ShaderCacheCard(gameID: gameID, isCaching: effective.direct3DBackend == .dxmt || usesVulkan)
 
@@ -282,7 +282,9 @@ struct GameSettingsPage: View {
         let isModernLimited = effective.direct3DBackend == .dxmt || effective.direct3DBackend == .dxvk
         let isOlderLimited = effective.direct3D9Backend == .d9vk
         switch report?.graphicsAPI {
-        case .d3d12, .d3d11, .d3d10:
+        case .d3d12:
+            return isModernLimited ? nil : "Direct3D 12 games need D3DMetal, which can't limit frames."
+        case .d3d11, .d3d10:
             return isModernLimited ? nil : "\(effective.direct3DBackend.shortTitle) can't limit frames. DXMT and DXVK can."
         case .d3d9, .d3d8:
             return isOlderLimited ? nil : "WineD3D can't limit frames. D9VK can."
@@ -291,6 +293,11 @@ struct GameSettingsPage: View {
         case nil:
             return isModernLimited || isOlderLimited ? nil : "Neither renderer chosen above can limit frames. DXMT, DXVK and D9VK can."
         }
+    }
+
+    /// Whether DXMT, which keeps in step with the display, can be what draws the game.
+    private var isLimitedByDisplay: Bool {
+        effective.direct3DBackend == .dxmt && report?.graphicsAPI != .d3d9 && report?.graphicsAPI != .d3d8
     }
 
     private var usesVulkan: Bool { effective.direct3DBackend == .dxvk || effective.direct3D9Backend == .d9vk }

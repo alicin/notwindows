@@ -415,6 +415,26 @@ struct FrameLimitTests {
         return WineEnvironment.make(engine: engine, runtime: Runtime(name: "Template-1", directory: URL(fileURLWithPath: "/runtime")), prefix: URL(fileURLWithPath: "/prefix"), settings: settings, base: [:])
     }
 
+    private func display(_ hertz: Double, granularity: Double? = nil) -> DisplayTiming { DisplayTiming(granularity: granularity ?? 1 / hertz, shortestFrame: 1 / hertz) }
+
+    /// Those at 60 Hz are what DXMT measured with a real Wine.
+    @Test(arguments: [(60, 60, 60), (60, 30, 30), (60, 40, 30), (60, 50, 30), (60, 75, 60), (60, 90, 60), (59.94, 60, 60), (59.94, 30, 30),
+                      (120, 50, 40), (120, 90, 60), (120, 120, 120), (144, 60, 48), (75, 40, 38), (75, 38, 38), (60, 20, 20)])
+    func knowsWhatFitsTheDisplay(hertz: Double, limit: Int, rate: Int) {
+        #expect(display(hertz).shownRate(for: limit) == rate)
+    }
+
+    @Test func offersRatesThatFitTheDisplay() {
+        #expect(display(60).fittingRates == [30, 60] && display(59.94).fittingRates == [30, 60] && display(50).fittingRates == [50])
+        #expect(display(120).fittingRates == [30, 40, 60, 120] && display(144).fittingRates == [36, 48, 72, 144])
+        // Displays that vary their rate: in steps, or freely.
+        #expect(display(120, granularity: 1 / 240).fittingRates == [30, 35, 40, 48, 60, 80, 120])
+        #expect(display(120, granularity: 0).fittingRates == nil && display(120, granularity: 0).shownRate(for: 50) == 50)
+        for hertz in [50.0, 59.94, 60, 75, 100, 120, 144, 165, 240] {
+            for rate in display(hertz).fittingRates ?? [] { #expect(display(hertz).shownRate(for: rate) == rate, "\(rate) at \(hertz) Hz") }
+        }
+    }
+
     @Test func tellsEachRenderer() {
         let dxmt = environment { $0.direct3DBackend = .dxmt; $0.direct3D9Backend = .wined3d; $0.frameLimit = 60 }
         #expect(dxmt["DXMT_CONFIG"] == "d3d11.preferredMaxFrameRate=60" && dxmt["DXVK_FRAME_RATE"] == nil)
