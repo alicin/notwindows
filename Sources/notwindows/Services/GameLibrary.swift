@@ -463,6 +463,8 @@ final class GameLibrary {
                 try? FileManager.default.removeItem(at: session.game.lastLogURL)
                 try await session.initializePrefix(log: session.game.lastLogURL)
             }
+            // Keep WineDbg from blocking prefix shutdown on an unhandled background-thread fault.
+            try await session.disableCrashDialogIfNeeded(log: session.game.lastLogURL)
             let fingerprint = session.game.settings.registryFingerprint
             // A game still waiting for its executable has no name to scope settings to, and writing them prefix-wide
             // would overwrite the other games' settings.

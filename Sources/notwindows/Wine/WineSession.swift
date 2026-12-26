@@ -80,6 +80,14 @@ struct WineSession {
         try await importRegistry(RegistryWriter.document(for: game.settings, appExecutable: scope), log: log)
     }
 
+    /// Prevents WineDbg's default GUI from holding a crashed background thread open during shutdown.
+    func disableCrashDialogIfNeeded(log: URL) async throws {
+        let key = #"HKCU\Software\Wine\WineDbg"#
+        let value = await registryValue(key: key, name: "ShowCrashDialog")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value?.lowercased() != "0x0" else { return }
+        try await importRegistry(RegistryWriter.headlessCrashHandling, log: log)
+    }
+
     /// Imports a .reg document into the prefix with regedit.
     func importRegistry(_ document: String, log: URL) async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("notwindows-\(UUID().uuidString).reg")

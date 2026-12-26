@@ -2,6 +2,15 @@ import Foundation
 
 /// Renders the registry-backed settings as a REGEDIT4 file for `regedit /S`.
 enum RegistryWriter {
+    /// WineDbg's default crash dialog can wait indefinitely after an unhandled background-thread fault. Game
+    /// launchers should be able to finish closing without requiring a dialog dismissal.
+    static let headlessCrashHandling = """
+    REGEDIT4
+
+    [HKEY_CURRENT_USER\\Software\\Wine\\WineDbg]
+    "ShowCrashDialog"=dword:00000000
+    """
+
     /// With `appExecutable`, settings are scoped to that program via Wine's AppDefaults keys, for prefixes shared
     /// by several games. Display-wide values (DPI, font smoothing) can't be scoped and are left alone then.
     static func document(for settings: GameSettings, appExecutable: String? = nil) -> String {
