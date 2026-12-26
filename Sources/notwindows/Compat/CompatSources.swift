@@ -195,9 +195,18 @@ actor CompatSources {
         }
     }
 
-    /// Steam's portrait cover for an app. Older games don't have one.
+    /// Steam's portrait cover for an app. Older games don't have one, and newer ones keep theirs in a folder only the
+    /// store knows the name of.
     func cover(steamAppID: Int) async -> Data? {
-        try? await fetch(CoverArt.storeURL(appID: steamAppID), cacheName: "cover-\(steamAppID).jpg", maxAge: 30 * 86_400, isUsable: CoverArt.isImage)
+        let age: TimeInterval = 30 * 86_400
+        do {
+            if let cover = try await fetch(CoverArt.storeURL(appID: steamAppID), cacheName: "cover-\(steamAppID).jpg", maxAge: age, isUsable: CoverArt.isImage) { return cover }
+            var components = URLComponents(string: "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/")!
+            components.queryItems = [.init(name: "input_json", value: #"{"ids":[{"appid":\#(steamAppID)}],"context":{"language":"english","country_code":"US"},"data_request":{"include_assets":true}}"#)]
+            guard let item = try await fetch(components.url!, cacheName: "store-\(steamAppID).json", maxAge: age),
+                  let url = CoverArt.listedURL(inStoreItem: item) else { return nil }
+            return try await fetch(url, cacheName: "cover-\(steamAppID)-listed.jpg", maxAge: age, isUsable: CoverArt.isImage)
+        } catch { return nil }
     }
 
     // MARK: Fixes

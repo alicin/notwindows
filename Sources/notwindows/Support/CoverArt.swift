@@ -13,7 +13,22 @@ enum CoverArt {
             .first { isImage($0) }
     }
 
-    static func storeURL(appID: Int) -> URL { URL(string: "https://shared.steamstatic.com/store_item_assets/steam/apps/\(appID)/library_600x900.jpg")! }
+    /// The double-size file: the plain one is 300 pixels wide, and a card needs up to 420 on a Retina display.
+    static func storeURL(appID: Int) -> URL { URL(string: "https://shared.steamstatic.com/store_item_assets/steam/apps/\(appID)/library_600x900_2x.jpg")! }
+
+    /// Where the store's answer about an app says its cover is.
+    static func listedURL(inStoreItem data: Data) -> URL? {
+        struct Answer: Decodable { let response: Items }
+        struct Items: Decodable { let store_items: [Item] }
+        struct Item: Decodable { let assets: Assets? }
+        struct Assets: Decodable { let asset_url_format: String; let library_capsule, library_capsule_2x: String? }
+        guard let assets = (try? JSONDecoder().decode(Answer.self, from: data))?.response.store_items.first?.assets,
+              let file = assets.library_capsule_2x ?? assets.library_capsule, !file.isEmpty else { return nil }
+        let base = URL(string: "https://shared.steamstatic.com/store_item_assets/")!
+        guard let url = URL(string: assets.asset_url_format.replacingOccurrences(of: "${FILENAME}", with: file), relativeTo: base)?.absoluteURL,
+              url.scheme == "https", url.host() == base.host() else { return nil }
+        return url
+    }
 
     private static func isImage(_ file: URL) -> Bool { (try? Data(contentsOf: file)).map(isImage) ?? false }
 

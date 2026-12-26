@@ -175,6 +175,18 @@ extension LibraryTests {
             #expect(await fake.wait { library.covers[game.id] != nil })
         }
 
+        @Test func readsWhereTheStoreKeepsACover() {
+            func url(_ assets: String) -> String? {
+                CoverArt.listedURL(inStoreItem: Data(#"{"response":{"store_items":[{"appid":7,"assets":\#(assets)}]}}"#.utf8))?.absoluteString
+            }
+            let base = "https://shared.steamstatic.com/store_item_assets/steam/apps/7/"
+            #expect(url(#"{"asset_url_format":"steam/apps/7/${FILENAME}?t=1","library_capsule":"ab/c.jpg","library_capsule_2x":"ab/c_2x.jpg"}"#) == base + "ab/c_2x.jpg?t=1")
+            #expect(url(#"{"asset_url_format":"steam/apps/7/${FILENAME}?t=1","library_capsule":"ab/c.jpg"}"#) == base + "ab/c.jpg?t=1")
+            for broken in [#"{"asset_url_format":"steam/apps/7/${FILENAME}"}"#, #"{"asset_url_format":"https://example.com/${FILENAME}","library_capsule":"c.jpg"}"#, "{}"] {
+                #expect(url(broken) == nil, "\(broken)")
+            }
+        }
+
         @Test func refusesTinyAndBrokenCovers() throws {
             let game = try fake.addGame("Cover")
             library.setCover(Data("not a picture".utf8), for: game.id)
