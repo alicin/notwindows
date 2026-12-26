@@ -10,6 +10,7 @@ enum DebugSnapshots {
     static var openSettings: (() -> Void)?
     static var winetricksHandler: ((String) -> Void)?
     static var sheetHandler: ((String) -> Void)?
+    static var logHandler: (() -> Void)?
 
     static func install(library: GameLibrary, navigation: AppNavigation) {
         DistributedNotificationCenter.default().addObserver(forName: .init("com.bunniesinc.notwindows.debug"), object: nil, queue: .main) { note in
@@ -57,6 +58,7 @@ enum DebugSnapshots {
         case "responder":
             let responder = NSApp.keyWindow?.firstResponder
             print("first responder:", responder.map { String(describing: type(of: $0)) } ?? "none")
+            fflush(stdout)
         case "select":
             switch argument {
             case "all": navigation.selection = .allGames
@@ -107,6 +109,30 @@ enum DebugSnapshots {
             navigation.addGameMode = argument == "installer" ? .installer : .existing
         case "dismiss":
             navigation.addGameMode = nil
+        case "key":
+            // key:<key code>|<characters> presses a key in the main window.
+            let pieces = argument.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            guard let code = pieces.first.flatMap(UInt16.init), let window = NSApp.windows.first(where: { $0.isVisible && $0.frame.width > 300 }) else { return }
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                             context: nil, characters: pieces.count > 1 ? pieces[1] : "", charactersIgnoringModifiers: pieces.count > 1 ? pieces[1] : "", isARepeat: false, keyCode: code)
+                if let event { window.sendEvent(event) }
+            }
+        case "scope":
+            if let scope = LibraryScope(rawValue: argument) { navigation.scope = scope }
+        case "import":
+            SettingsTransfer.open(URL(fileURLWithPath: argument), library: library, navigation: navigation)
+        case "log":
+            logHandler?()
+        case "apply":
+            // Accepts the import being reviewed.
+            if let pending = library.pendingImport {
+                library.pendingImport = nil
+                SettingsTransfer.apply(pending.shared, to: pending.gameID, installing: [], library: library)
+            }
+        case "update":
+            // update:<version> pretends that version of notwindows was just published.
+            library.appRelease = AppRelease(tag_name: argument, html_url: URL(string: "https://example.com")!)
         case "appearance":
             NSApp.appearance = argument == "dark" ? NSAppearance(named: .darkAqua) : argument == "light" ? NSAppearance(named: .aqua) : nil
         case "resize":

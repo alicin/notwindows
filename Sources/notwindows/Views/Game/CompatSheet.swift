@@ -10,6 +10,8 @@ struct CompatSheet: View {
     @State private var selected: Set<String> = []
     @State private var seededFor: Date?
     @State private var installingEngines: Set<EngineChoice> = []
+    /// A community setup waiting for the player's go-ahead.
+    @State private var reviewing: PendingImport?
 
     private static let endAnchor = "end"
 
@@ -46,6 +48,7 @@ struct CompatSheet: View {
         .task {
             if report == nil { await library.analyzeCompatibility(gameID) }
         }
+        .sheet(item: $reviewing) { ImportReviewSheet(pending: $0) }
         .onChange(of: suggestions.map(\.id), initial: true) { _, _ in seedSelection() }
     }
 
@@ -170,8 +173,7 @@ struct CompatSheet: View {
                 Section("Shared by other players") {
                     ForEach(report.communitySetups) { setup in
                         CommunitySetupRow(setup: setup, isInUse: setup.shared.settings.comparable == game.settings.comparable) {
-                            SettingsTransfer.apply(setup.shared, to: game, library: library)
-                            dismiss()
+                            reviewing = PendingImport(gameID: gameID, shared: setup.shared)
                         }
                     }
                 }
@@ -321,7 +323,7 @@ private struct CommunitySetupRow: View {
                     .background(Color.green.opacity(0.15), in: Capsule())
                     .foregroundStyle(.green)
             } else {
-                Button("Apply", action: apply).controlSize(.small)
+                Button("Review…", action: apply).controlSize(.small)
             }
         }
         .padding(.vertical, 3)
@@ -350,7 +352,7 @@ private struct SuggestionRow<Accessory: View>: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Toggle("", isOn: isAvailable ? $isOn : .constant(false))
+            Toggle(suggestion.action.title, isOn: isAvailable ? $isOn : .constant(false))
                 .toggleStyle(.checkbox)
                 .labelsHidden()
                 .disabled(isSatisfied || !isAvailable)

@@ -29,6 +29,10 @@ struct GameSettingsPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
+            if library.state(of: gameID).isRunning {
+                NoticeRow("\(game.name) is running. Changes take effect the next time you play.", symbol: "clock.arrow.circlepath", tint: .blue)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
             switch tab {
             case .general: general
             case .graphics: graphics
@@ -48,6 +52,7 @@ struct GameSettingsPage: View {
             ExecutablePickerCard(gameID: gameID)
         }
 
+        SettingsUndoRow(gameID: gameID)
         SmartSetupBanner(gameID: gameID)
         KnownGoodRow(gameID: gameID)
 
@@ -76,7 +81,16 @@ struct GameSettingsPage: View {
             RowDivider()
             textRow("Arguments", text: library.binding(gameID, \.arguments, default: ""), prompt: "e.g. -dx11 -windowed")
             RowDivider()
-            textRow("Working folder", text: library.binding(gameID, \.workingDirectory, default: nil).withDefault(""), prompt: "Executable's folder")
+            SettingRow(title: "Working folder") {
+                HStack(spacing: 10) {
+                    textField("Working folder", text: library.binding(gameID, \.workingDirectory, default: nil).withDefault(""), prompt: "Executable's folder")
+                    Button("Choose…") {
+                        if let url = Panels.chooseFolder(message: "Choose the folder \(game.name) should start in", directory: game.resolvedWorkingDirectory ?? game.driveC) {
+                            library.update(gameID) { $0.workingDirectory = url.path }
+                        }
+                    }
+                }
+            }
         }
 
         SettingsCard(title: "Wine", symbol: "wineglass.fill", tint: .purple, subtitle: engine?.displayName ?? "No engine installed",
@@ -462,13 +476,15 @@ struct GameSettingsPage: View {
     // MARK: Helpers
 
     private func textRow(_ title: String, text: Binding<String>, prompt: String? = nil) -> some View {
-        SettingRow(title: title) {
-            TextField(title, text: text, prompt: prompt.map { Text($0) })
-                .labelsHidden()
-                .textFieldStyle(.plain)
-                .multilineTextAlignment(.trailing)
-                .frame(maxWidth: 320)
-        }
+        SettingRow(title: title) { textField(title, text: text, prompt: prompt) }
+    }
+
+    private func textField(_ title: String, text: Binding<String>, prompt: String?) -> some View {
+        TextField(title, text: text, prompt: prompt.map { Text($0) })
+            .labelsHidden()
+            .textFieldStyle(.plain)
+            .multilineTextAlignment(.trailing)
+            .frame(maxWidth: 320)
     }
 
     private func confirmReset() {
@@ -694,6 +710,27 @@ private struct SmartSetupBanner: View {
                     .fill(LinearGradient(colors: [tint.opacity(0.17), (tint == .purple ? Color.indigo : tint).opacity(0.07)], startPoint: .leading, endPoint: .trailing))
             }
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(tint.opacity(0.28)))
+    }
+}
+
+/// The way back from settings that were imported or reset.
+private struct SettingsUndoRow: View {
+    @Environment(GameLibrary.self) private var library
+    let gameID: UUID
+
+    var body: some View {
+        if let undo = library.settingsUndo[gameID] {
+            NoticeRow(text: undo.title + "." + (undo.touchedFiles ? " Undoing leaves changes already made to the game's own files." : ""),
+                      symbol: "arrow.uturn.backward.circle.fill", tint: .blue) {
+                Button("Undo") { library.undoSettings(gameID) }
+                    .disabled(library.state(of: gameID).isBusy)
+                Button { library.settingsUndo[gameID] = nil } label: { Image(systemName: "xmark").foregroundStyle(.secondary).accessibilityLabel("Dismiss") }
+                    .buttonStyle(.plain)
+                    .help("Keep these settings")
+            }
+            .controlSize(.small)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
     }
 }
 
@@ -1022,7 +1059,7 @@ private struct DLLOverridesCard: View {
                     Button {
                         overrides.wrappedValue.removeAll { $0.id == item.id }
                     } label: {
-                        Image(systemName: "minus.circle.fill").foregroundStyle(.secondary)
+                        Image(systemName: "minus.circle.fill").foregroundStyle(.secondary).accessibilityLabel("Remove")
                     }
                     .buttonStyle(.plain)
                 }
@@ -1066,7 +1103,7 @@ private struct EnvironmentCard: View {
                     Button {
                         variables.wrappedValue.removeAll { $0.id == item.id }
                     } label: {
-                        Image(systemName: "minus.circle.fill").foregroundStyle(.secondary)
+                        Image(systemName: "minus.circle.fill").foregroundStyle(.secondary).accessibilityLabel("Remove")
                     }
                     .buttonStyle(.plain)
                 }
@@ -1117,7 +1154,7 @@ private struct IniEditsCard: View {
                             Button {
                                 library.update(gameID) { $0.settings.iniEdits.removeAll { $0.id == edit.id } }
                             } label: {
-                                Image(systemName: "minus.circle.fill").foregroundStyle(.secondary)
+                                Image(systemName: "minus.circle.fill").foregroundStyle(.secondary).accessibilityLabel("Remove")
                             }
                             .buttonStyle(.plain)
                             .help("Remove from the list")

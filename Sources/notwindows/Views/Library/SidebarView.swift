@@ -180,11 +180,14 @@ private struct SidebarGameRow: View {
                 case .running:
                     PixelInvader()
                         .help("Running")
+                        .accessibilityElement()
+                        .accessibilityLabel("Running")
                         .transition(.scale.combined(with: .opacity))
                 case .preparing:
-                    ProgressView().controlSize(.mini)
+                    ProgressView().controlSize(.mini).accessibilityLabel("Starting")
                 case .idle where game.isFavorite:
                     Image(systemName: "star.fill")
+                        .accessibilityLabel("Favorite")
                         .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(.yellow)
                         .transition(.scale.combined(with: .opacity))
@@ -265,6 +268,7 @@ private struct NowPlayingCard: View {
                 if running.count == 1 { library.stop(lead.id) } else { library.stopAll() }
             } label: {
                 Image(systemName: "stop.fill")
+                    .accessibilityLabel(running.count == 1 ? "Stop \(lead.name)" : "Stop All")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(.white)
                     .frame(width: 28, height: 28)
@@ -286,6 +290,9 @@ private struct NowPlayingCard: View {
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .onHover { h in withAnimation(.smooth(duration: 0.4)) { hovering = h } }
         .onTapGesture { navigation.selection = .game(lead.id) }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Now playing: \(running.map(\.name).formatted(.list(type: .and)))")
+        .accessibilityAction(named: "Show \(lead.name)") { navigation.selection = .game(lead.id) }
         .contextMenu { GameContextMenu(game: lead) }
     }
 }
@@ -343,7 +350,9 @@ struct GameContextMenu: View {
             }
         }
         Divider()
-        if game.isSteamGame {
+        if game.libraryStatus == .hidden {
+            Button("Show in Library", systemImage: "eye") { library.setHidden(false, for: game.id) }
+        } else if game.isSteamGame {
             // Steam's list would bring a removed game right back.
             Button("Hide from Library", systemImage: "eye.slash") {
                 library.setHidden(true, for: game.id)

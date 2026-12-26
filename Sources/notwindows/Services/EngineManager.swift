@@ -15,11 +15,14 @@ struct EngineCatalogItem: Identifiable, Hashable {
 @Observable
 final class EngineManager {
     private(set) var installed: [Engine] = []
-    private(set) var catalog: [EngineCatalogItem] = []
+    var catalog: [EngineCatalogItem] = []
     private(set) var localArchives: [URL] = []
     private(set) var progress: [String: Double] = [:]
     private(set) var isRefreshingCatalog = false
     var catalogError: String?
+    /// Why the last attempt to install an engine failed, by name.
+    private(set) var failures: [String: String] = [:]
+    @ObservationIgnored private var installs: [String: Task<Void, Error>] = [:]
 
     var defaultEngineName: String? {
         didSet { UserDefaults.standard.set(defaultEngineName, forKey: "defaultEngine") }
@@ -124,13 +127,42 @@ final class EngineManager {
         catalog.first { $0.isRecommended && $0.name.contains("Sikarugir") } ?? catalog.first(where: \.isRecommended) ?? catalog.first
     }
 
+    /// The newest engine of the same family, when it's newer than `engine` and not installed yet.
+    func update(for engine: Engine) -> EngineCatalogItem? {
+        guard let latest = catalog.first(where: { $0.family == engine.family }), !isInstalled(latest.name),
+              // A family's newer build may already be there next to this one.
+              !installed.contains(where: { $0.family == engine.family && $0.name.localizedStandardCompare(engine.name) == .orderedDescending }),
+              latest.name.localizedStandardCompare(engine.name) == .orderedDescending else { return nil }
+        return latest
+    }
+
     func install(_ item: EngineCatalogItem) async throws {
+        guard installs[item.name] == nil else { return }
+        failures[item.name] = nil
+        let task = Task { try await download(item) }
+        installs[item.name] = task
+        defer { installs[item.name] = nil }
+        let started = Date()
+        do {
+            try await task.value
+            Notifications.finished("\(item.displayName) is ready", "The Wine engine has been installed.", since: started)
+        } catch {
+            if !error.isCancellation { failures[item.name] = error.localizedDescription }
+            throw error
+        }
+    }
+
+    func cancelInstall(_ name: String) { installs[name]?.cancel() }
+
+    private func download(_ item: EngineCatalogItem) async throws {
         progress[item.name] = 0
         defer { progress[item.name] = nil }
         let archive = try await Downloader.download(item.url) { value in
-            Task { @MainActor in self.progress[item.name] = value * 0.9 }
+            // One arriving late mustn't bring back a finished bar.
+            Task { @MainActor in if self.progress[item.name] != nil { self.progress[item.name] = value * 0.9 } }
         }
         defer { try? FileManager.default.removeItem(at: archive) }
+        try Task.checkCancellation()
         try await installArchive(archive, name: item.name)
     }
 
@@ -166,6 +198,7 @@ final class EngineManager {
         let staging = Paths.engines.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: staging) }
         try await Downloader.extract(archive, into: staging)
+        try Task.checkCancellation()
 
         // Sikarugir engines ship a wswine.bundle; Gcenx's upstream builds a "Wine ….app" whose Contents/Resources/wine
         // has the same bin/lib layout, so it's installed as the bundle.

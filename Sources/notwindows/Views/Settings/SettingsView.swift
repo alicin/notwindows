@@ -104,7 +104,7 @@ private struct EnginesSettingsView: View {
                     Text("Available").font(.title3.bold())
                     Spacer()
                     if engines.isRefreshingCatalog { ProgressView().controlSize(.small) }
-                    Button { Task { await engines.refreshCatalog() } } label: { Image(systemName: "arrow.clockwise") }
+                    Button { Task { await engines.refreshCatalog() } } label: { Label("Refresh", systemImage: "arrow.clockwise").labelStyle(.iconOnly) }
                         .buttonStyle(.borderless)
                         .help("Refresh")
                 }
@@ -146,8 +146,7 @@ private struct InstalledEngineRow: View {
         let users = library.games(using: engine).count
         let isDefault = engines.defaultEngineName == engine.name
         let capabilities = engine.capabilities
-        let update = engines.catalog.first { $0.family == engine.family && !engines.isInstalled($0.name) }
-            .flatMap { $0.name.localizedStandardCompare(engine.name) == .orderedDescending ? $0 : nil }
+        let update = engines.update(for: engine)
 
         HStack(alignment: .center, spacing: 12) {
             SymbolTile(symbol: engine.family.symbol, tint: engine.family.tint, size: 32)
@@ -174,11 +173,9 @@ private struct InstalledEngineRow: View {
             Spacer(minLength: 8)
             if let update {
                 if let progress = engines.progress[update.name] {
-                    ProgressView(value: progress).frame(width: 80)
+                    DownloadProgress(value: progress, width: 80) { engines.cancelInstall(update.name) }
                 } else {
-                    Button("Update") {
-                        Task { do { try await engines.install(update) } catch { library.report("Download failed", error) } }
-                    }
+                    Button("Update") { Task { await library.install(update, replacing: engine) } }
                     .help("Download \(update.displayName)")
                 }
             }
@@ -193,7 +190,7 @@ private struct InstalledEngineRow: View {
                 }
                 .disabled(users > 0)
             } label: {
-                Image(systemName: "ellipsis.circle")
+                Label("Options for \(engine.displayName)", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
@@ -272,11 +269,11 @@ private struct CatalogRow: View {
         SettingRow(title: item.displayName, detail: "\(item.name) · \(Format.bytes(item.size))",
                    badge: item.isRecommended ? "Recommended" : nil, badgeTint: .green) {
             if let progress = engines.progress[item.name] {
-                ProgressView(value: progress).frame(width: 110)
+                DownloadProgress(value: progress) { engines.cancelInstall(item.name) }
             } else if engines.isInstalled(item.name) {
                 Label("Installed", systemImage: "checkmark").foregroundStyle(.secondary).labelStyle(.titleAndIcon)
             } else {
-                Button("Download") {
+                Button(engines.failures[item.name] == nil ? "Download" : "Try Again") {
                     Task { do { try await engines.install(item) } catch { library.report("Download failed", error) } }
                 }
             }
@@ -314,14 +311,17 @@ private struct RuntimeSettingsView: View {
                     Text(runtime.latestName ?? "—")
                 }
                 if let progress = runtime.progress {
-                    ProgressView(value: progress) { Text(runtime.status ?? "") }
+                    HStack(alignment: .bottom) {
+                        ProgressView(value: progress) { Text(runtime.status ?? "") }
+                        Button("Cancel") { runtime.cancelInstall() }
+                    }
                 } else {
                     HStack {
                         Button("Check for Updates") { Task { await runtime.checkForUpdate() } }
                         Spacer()
                         if runtime.current == nil || runtime.isUpdateAvailable {
                             Button(runtime.current == nil ? "Install" : "Update to \(runtime.latestName ?? "")") {
-                                Task { do { try await runtime.installLatest() } catch { library.report("Runtime install failed", error) } }
+                                Task { await library.updateRuntime() }
                             }
                             .buttonStyle(.borderedProminent)
                         }
@@ -357,7 +357,7 @@ private struct RuntimeSettingsView: View {
 
             if !runtime.isRosettaInstalled {
                 Section("Rosetta 2") {
-                    Text("Not installed. Run `softwareupdate --install-rosetta --agree-to-license` in Terminal.")
+                    LabeledContent("Not installed") { InstallRosettaButton() }
                 }
             }
         }
@@ -383,7 +383,7 @@ private struct LinksSettingsView: View {
                 HStack {
                     Text("Link types from your games")
                     Spacer()
-                    Button { library.refreshLinkHandlers() } label: { Image(systemName: "arrow.clockwise") }
+                    Button { library.refreshLinkHandlers() } label: { Label("Rescan", systemImage: "arrow.clockwise").labelStyle(.iconOnly) }
                         .buttonStyle(.borderless)
                         .help("Rescan")
                 }

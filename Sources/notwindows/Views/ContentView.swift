@@ -41,11 +41,12 @@ struct ContentView: View {
             Alert(title: Text(alert.title), message: Text(alert.message))
         }
         .task {
-            if runtime.current == nil || engines.installed.isEmpty {
-                async let catalog: Void = engines.refreshCatalog()
-                async let latest: Void = runtime.checkForUpdate()
-                _ = await (catalog, latest)
-            }
+            await library.checkForUpdates()
+        }
+        .sheet(item: $library.pendingImport) { ImportReviewSheet(pending: $0) }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in runtime.refreshRosetta() }
+        .onChange(of: library.toast?.toast) { _, toast in
+            if let toast { AccessibilityNotification.Announcement([toast.title, toast.detail].compactMap { $0 }.joined(separator: ". ")).post() }
         }
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers)

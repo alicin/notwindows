@@ -19,6 +19,7 @@ struct WinetricksJob: Identifiable {
     let id = UUID()
     let verbs: [String]
     let log: URL
+    let started = Date()
     var status: Status
     var process: Process?
 
@@ -61,6 +62,14 @@ final class GameLibrary {
     @ObservationIgnored var steamSignInTimeout: TimeInterval = 90
     /// How long a game gets to close by itself before Stop kills it.
     @ObservationIgnored var closeGracePeriod: TimeInterval = 5
+    /// Settings from someone else waiting to be reviewed.
+    var pendingImport: PendingImport?
+    /// The way back from imported or reset settings, until notwindows quits.
+    var settingsUndo: [UUID: SettingsUndo] = [:]
+    var appRelease: AppRelease?
+    var dismissedUpdates: Set<String> = []
+    @ObservationIgnored private var toastQueue: [(toast: Toast, gameID: UUID?)] = []
+    @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private var pendingWrites: [UUID: Task<Void, Never>] = [:]
     /// Reads the artwork after the library loads.
     @ObservationIgnored private(set) var artworkTask: Task<Void, Never>?
@@ -549,7 +558,7 @@ final class GameLibrary {
             return nil
         }
         guard self.runtime.isRosettaInstalled else {
-            alert = AppAlert(title: "Rosetta is required", message: "Wine engines are Intel builds. Install Rosetta by running:\n\nsoftwareupdate --install-rosetta --agree-to-license")
+            alert = AppAlert(title: "Rosetta is required", message: "Wine engines are Intel builds, which need Apple's Rosetta. Install it from the library page or Settings › Runtime.")
             return nil
         }
         var session = WineSession(game: game, engine: engine, runtime: runtime)
@@ -629,14 +638,22 @@ final class GameLibrary {
     }
 
     func show(_ toast: Toast, for id: UUID? = nil) {
-        self.toast = (toast, id)
-        Task {
-            try? await Task.sleep(for: .seconds(3.2))
-            if self.toast?.toast.id == toast.id { self.toast = nil }
+        toastQueue.append((toast, id))
+        guard toastTask == nil else { return }
+        toastTask = Task {
+            while !toastQueue.isEmpty {
+                self.toast = toastQueue.removeFirst()
+                // Less time each when more are waiting.
+                try? await Task.sleep(for: .seconds(toastQueue.isEmpty ? 3.2 : 2))
+                self.toast = nil
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            toastTask = nil
         }
     }
 
     func report(_ title: String, _ error: Error) {
+        guard !error.isCancellation else { return }
         alert = AppAlert(title: title, message: error.localizedDescription)
     }
 }

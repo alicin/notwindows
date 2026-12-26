@@ -18,6 +18,8 @@ final class AppNavigation {
     var selection: SidebarItem? = .allGames
     var addGameMode: AddGameMode?
     var searchText = ""
+    /// Which games All Games lists.
+    var scope = LibraryScope.installed
 
     /// Adds dropped or opened files: executables become games, .app bundles are imported as wrappers.
     func open(_ urls: [URL], into library: GameLibrary) {

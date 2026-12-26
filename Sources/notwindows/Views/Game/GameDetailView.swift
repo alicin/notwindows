@@ -104,6 +104,7 @@ struct GameDetailView: View {
                 }
                 #if DEBUG || DEBUG_HOOKS
                 .onAppear {
+                    DebugSnapshots.logHandler = { showingLog = true }
                     DebugSnapshots.tabHandler = { name in
                         if name == "winetricks" { showingWinetricks = true }
                         else if name == "smart" { library.compatSheetGameID = gameID }

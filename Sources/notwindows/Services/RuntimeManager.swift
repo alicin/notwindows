@@ -9,6 +9,11 @@ final class RuntimeManager {
     private(set) var latestName: String?
     private(set) var progress: Double?
     private(set) var status: String?
+    /// Why the last attempt to install the runtime failed.
+    private(set) var failure: String?
+    private(set) var isRosettaInstalled = RuntimeManager.hasRosetta
+    private(set) var isInstallingRosetta = false
+    @ObservationIgnored private var installation: Task<Void, Error>?
 
     private static let repository = "Sikarugir-App/Template"
     private static let winetricksURL = URL(string: "https://raw.githubusercontent.com/Sikarugir-App/winetricks/HEAD/src/winetricks")!
@@ -20,8 +25,27 @@ final class RuntimeManager {
         return latestName.localizedStandardCompare(current.name) == .orderedDescending
     }
 
-    var isRosettaInstalled: Bool {
+    nonisolated private static var hasRosetta: Bool {
         FileManager.default.fileExists(atPath: "/Library/Apple/usr/share/rosetta/rosetta")
+    }
+
+    /// Notices Rosetta being installed some other way, in Terminal for example.
+    func refreshRosetta() {
+        if isRosettaInstalled != Self.hasRosetta { isRosettaInstalled = Self.hasRosetta }
+    }
+
+    /// Has macOS install Rosetta. The player agrees to Apple's licence by pressing the button that calls this.
+    func installRosetta() async throws {
+        guard !isInstallingRosetta else { return }
+        isInstallingRosetta = true
+        defer {
+            isInstallingRosetta = false
+            refreshRosetta()
+        }
+        _ = try await ProcessRunner.output(URL(fileURLWithPath: "/usr/sbin/softwareupdate"), ["--install-rosetta", "--agree-to-license"])
+        guard Self.hasRosetta else {
+            throw CocoaError(.executableLoad, userInfo: [NSLocalizedDescriptionKey: "macOS didn't install Rosetta. Try again, or run this in Terminal:\n\nsoftwareupdate --install-rosetta --agree-to-license"])
+        }
     }
 
     func reload() {
@@ -49,16 +73,33 @@ final class RuntimeManager {
     }
 
     func install(name: String) async throws {
+        guard installation == nil else { return }
+        failure = nil
+        let task = Task { try await performInstall(name: name) }
+        installation = task
+        defer { installation = nil }
+        do {
+            try await task.value
+        } catch {
+            if !error.isCancellation { failure = error.localizedDescription }
+            throw error
+        }
+    }
+
+    func cancelInstall() { installation?.cancel() }
+
+    private func performInstall(name: String) async throws {
         progress = 0
         status = "Downloading \(name)…"
         defer { progress = nil; status = nil }
 
         let url = URL(string: "https://github.com/\(Self.repository)/releases/download/v1.0/\(name).tar.xz")!
         let archive = try await Downloader.download(url) { value in
-            Task { @MainActor in self.progress = value * 0.85 }
+            Task { @MainActor in if self.progress != nil, self.progress != 0.9 { self.progress = value * 0.85 } }
         }
         defer { try? FileManager.default.removeItem(at: archive) }
 
+        try Task.checkCancellation()
         status = "Unpacking…"
         progress = 0.9
         let staging = Paths.runtime.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
@@ -94,6 +135,7 @@ final class RuntimeManager {
             members.append("*/Contents/Configure.app/Contents/Resources/cabextract")
         }
         try await Downloader.extract(archive, into: staging, members: members)
+        try Task.checkCancellation()
 
         guard let app = try FileManager.default.contentsOfDirectory(at: staging, includingPropertiesForKeys: nil)
             .first(where: { $0.pathExtension == "app" }) else {

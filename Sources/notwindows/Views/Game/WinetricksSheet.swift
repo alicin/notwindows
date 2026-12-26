@@ -202,7 +202,7 @@ struct WinetricksSheet: View {
                         ForEach(selected, id: \.self) { name in
                             HStack(spacing: 4) {
                                 Text(name).font(.callout.monospaced())
-                                Button { toggle(name) } label: { Image(systemName: "xmark.circle.fill") }
+                                Button { toggle(name) } label: { Image(systemName: "xmark.circle.fill").accessibilityLabel("Remove \(name)") }
                                     .buttonStyle(.plain)
                                     .foregroundStyle(.secondary)
                             }
@@ -295,8 +295,9 @@ private struct VerbRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Toggle("", isOn: Binding(get: { isSelected }, set: { _ in toggle() }))
+            Toggle(verb.displayTitle, isOn: Binding(get: { isSelected }, set: { _ in toggle() }))
                 .toggleStyle(.checkbox)
+                .labelsHidden()
                 .labelsHidden()
             Image(systemName: verb.category.symbol)
                 .foregroundStyle(.secondary)

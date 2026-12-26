@@ -432,6 +432,7 @@ extension GameLibrary {
     /// Runs a new game's installer, then looks for what it installed.
     func runInstaller(_ setup: URL, for id: UUID) {
         guard let activity = begin(id, "Preparing…") else { return }
+        Notifications.prepare()
         activityTasks[id] = Task {
             defer { end(activity) }
             guard await prepare(id, for: activity), isCurrent(activity), let session = session(for: id) else { return }
@@ -453,10 +454,12 @@ extension GameLibrary {
             scanForExecutables(id, createdAfter: started)
             guard isCurrent(activity) else { return }
             guard Self.installerSucceeded(status) else {
+                Notifications.finished("The installer reported a problem", session.game.name, since: started)
                 show(Toast(symbol: "exclamationmark.triangle.fill", title: "The installer reported a problem",
                            detail: "Exit status \(status). If the game was installed anyway, pick its executable.", tint: .orange), for: id)
                 return
             }
+            Notifications.finished("\(session.game.name) is installed", "Pick its executable to finish adding it.", since: started)
             show(Toast(symbol: "checkmark.circle.fill", title: "Installer finished", detail: "Pick \(session.game.name)'s executable to finish adding it.", tint: .green), for: id)
         }
     }
@@ -474,6 +477,7 @@ extension GameLibrary {
         let job = WinetricksJob(verbs: verbs, log: log, status: .preparing)
         winetricksJobs[id] = job
         let activity = begin(id, "Preparing…")
+        Notifications.prepare()
 
         Task {
             // Cancelling replaces the status, and a new job can have started since.
@@ -514,8 +518,10 @@ extension GameLibrary {
         let name = game(id)?.name ?? "game"
         switch job.status {
         case .succeeded:
+            Notifications.finished("Winetricks finished", "Installed \(job.verbs.joined(separator: ", ")) into \(name).", since: job.started)
             show(Toast(symbol: "checkmark.circle.fill", title: "Winetricks finished", detail: "Installed \(job.verbs.joined(separator: ", ")) into \(name)", tint: .green), for: id)
         case .failed(let code):
+            Notifications.finished("Winetricks failed", name, since: job.started)
             show(Toast(symbol: "exclamationmark.triangle.fill", title: "Winetricks failed", detail: "Exit status \(code). Check the log for details.", tint: .orange), for: id)
         default:
             break

@@ -33,8 +33,10 @@ struct SetupView: View {
                     title: "Rosetta 2",
                     detail: runtime.isRosettaInstalled
                         ? "Installed."
-                        : "Wine engines are Intel builds. Run `softwareupdate --install-rosetta --agree-to-license` in Terminal, then relaunch."
-                ) { EmptyView() }
+                        : "Wine engines are Intel builds, which Apple's Rosetta runs. Installing it means agreeing to [Apple's licence](https://www.apple.com/legal/sla/)."
+                ) {
+                    if !runtime.isRosettaInstalled { InstallRosettaButton() }
+                }
 
                 Divider().padding(.leading, 40)
 
@@ -42,12 +44,13 @@ struct SetupView: View {
                     done: runtime.current != nil,
                     title: "Runtime",
                     detail: runtime.current.map { "\($0.name) installed." }
+                        ?? runtime.failure
                         ?? "MoltenVK, DXVK, DXMT, D3DMetal, GStreamer and friends (~96 MB download)."
                 ) {
                     if let progress = runtime.progress {
-                        ProgressView(value: progress).frame(width: 140)
+                        DownloadProgress(value: progress, width: 140) { runtime.cancelInstall() }
                     } else if runtime.current == nil {
-                        Button("Download") { install { try await runtime.installLatest() } }
+                        Button(runtime.failure == nil ? "Download" : "Try Again") { install { try await runtime.installLatest() } }
                     }
                 }
 
@@ -57,15 +60,16 @@ struct SetupView: View {
                     done: !engines.installed.isEmpty,
                     title: "Wine engine",
                     detail: engines.defaultEngine.map { "\($0.displayName) installed." }
+                        ?? engines.suggested.flatMap { engines.failures[$0.name] }
                         ?? engines.suggested.map { "\($0.displayName) (\(Format.bytes($0.size)) download)." }
                         ?? engines.catalogError
                         ?? "Looking up available engines…"
                 ) {
                     if let item = engines.suggested, engines.installed.isEmpty {
                         if let progress = engines.progress[item.name] {
-                            ProgressView(value: progress).frame(width: 140)
+                            DownloadProgress(value: progress, width: 140) { engines.cancelInstall(item.name) }
                         } else {
-                            Button("Download") { install { try await engines.install(item) } }
+                            Button(engines.failures[item.name] == nil ? "Download" : "Try Again") { install { try await engines.install(item) } }
                         }
                     } else if engines.installed.isEmpty && engines.isRefreshingCatalog {
                         ProgressView().controlSize(.small)
@@ -81,7 +85,8 @@ struct SetupView: View {
                     install {
                         async let r: Void = runtime.installLatest()
                         async let e: Void = engines.install(item)
-                        _ = try await (r, e)
+                        // Both get to finish, or fail, on their own.
+                        _ = await (try? r, try? e)
                     }
                 } label: {
                     Label("Download Everything", systemImage: "arrow.down.circle.fill")
@@ -107,6 +112,7 @@ struct SetupView: View {
                 .contentTransition(.symbolEffect(.replace))
                 .symbolEffect(.bounce, value: done)
                 .frame(width: 28)
+                .accessibilityLabel(done ? "Done" : "To do")
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.headline)
                 Text(.init(detail)).font(.callout).foregroundStyle(.secondary)
@@ -121,7 +127,28 @@ struct SetupView: View {
         isInstalling = true
         Task {
             defer { isInstalling = false }
-            do { try await work() } catch { library.report("Download failed", error) }
+            // The steps say what went wrong.
+            try? await work()
+        }
+    }
+}
+
+/// Installs Apple's Rosetta, showing that it's under way.
+struct InstallRosettaButton: View {
+    @Environment(RuntimeManager.self) private var runtime
+    @Environment(GameLibrary.self) private var library
+
+    var body: some View {
+        if runtime.isInstallingRosetta {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Installing…").foregroundStyle(.secondary)
+            }
+        } else {
+            Button("Agree and Install") {
+                Task { do { try await runtime.installRosetta() } catch { library.report("Couldn't install Rosetta", error) } }
+            }
+            .help("Runs softwareupdate --install-rosetta --agree-to-license")
         }
     }
 }

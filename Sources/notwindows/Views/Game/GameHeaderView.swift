@@ -25,6 +25,7 @@ struct GameHeaderView: View {
 
         HStack(alignment: .center, spacing: 28) {
             GameIconView(icon: icon, size: 112)
+                .accessibilityHidden(true)
                 .padding(12)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
                 .overlay {
@@ -101,6 +102,7 @@ struct GameHeaderView: View {
                         }
                     } label: {
                         Image(systemName: "ellipsis")
+                            .accessibilityLabel("Tools")
                             .font(.system(size: 15, weight: .bold))
                             .frame(width: 38, height: 38)
                             .background(.ultraThinMaterial, in: Circle())
@@ -116,6 +118,7 @@ struct GameHeaderView: View {
                         library.update(game.id) { $0.isFavorite.toggle() }
                     } label: {
                         Image(systemName: game.isFavorite ? "star.fill" : "star")
+                            .accessibilityLabel(game.isFavorite ? "Remove from Favorites" : "Add to Favorites")
                             .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(game.isFavorite ? .yellow : .white)
                             .contentTransition(.symbolEffect(.replace))
