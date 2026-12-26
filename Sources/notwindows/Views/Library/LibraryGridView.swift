@@ -54,7 +54,7 @@ enum LibrarySort: String, CaseIterable, Identifiable {
 }
 
 /// Recently played games grouped by day, with Finder's Recents headings.
-private struct RecentSection {
+struct RecentSection {
     let title: String
     var games: [Game]
     let offset: Int
@@ -72,12 +72,13 @@ private struct RecentSection {
         return sections
     }
 
-    private static func heading(for date: Date, now: Date, calendar: Calendar) -> String {
-        if calendar.isDateInToday(date) { return "Today" }
-        if calendar.isDateInYesterday(date) { return "Yesterday" }
+    static func heading(for date: Date, now: Date, calendar: Calendar) -> String {
         let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? .max
-        if days < 7 { return "Previous 7 Days" }
-        if days < 30 { return "Previous 30 Days" }
+        if days <= 0 { return "Today" }
+        if days == 1 { return "Yesterday" }
+        // "Previous 7 Days" counts the seven days before today, as Finder does.
+        if days <= 7 { return "Previous 7 Days" }
+        if days <= 30 { return "Previous 30 Days" }
         return "Earlier"
     }
 }
