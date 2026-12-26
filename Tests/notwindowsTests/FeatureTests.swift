@@ -441,8 +441,8 @@ struct FrameLimitTests {
         let dxvk = environment { $0.direct3DBackend = .dxvk; $0.frameLimit = 60 }
         #expect(dxvk["DXVK_FRAME_RATE"] == "60" && dxvk["DXVK_CONFIG"]?.contains("dxgi.maxFrameRate = 60; d3d9.maxFrameRate = 60") == true && dxvk["DXMT_CONFIG"] == nil)
         let metal = environment { $0.direct3DBackend = .d3dmetal; $0.direct3D9Backend = .wined3d; $0.frameLimit = 60 }
-        #expect(metal["DXMT_CONFIG"] == nil && metal["DXVK_CONFIG"] == nil)
-        #expect(environment { _ in }["DXMT_CONFIG"] == nil)
+        #expect(metal["D3DM_MAX_FPS"] == "60" && metal["DXMT_CONFIG"] == nil && metal["DXVK_CONFIG"] == nil)
+        #expect(environment { _ in }["DXMT_CONFIG"] == nil && environment { $0.direct3DBackend = .d3dmetal }["D3DM_MAX_FPS"] == nil)
     }
 
     @Test func keepsThePlayersOwnConfiguration() {

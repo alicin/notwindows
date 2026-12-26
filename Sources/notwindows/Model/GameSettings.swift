@@ -194,7 +194,7 @@ struct GameSettings: Codable, Hashable {
     var dxvkHUD: DXVKHUD = .off
     var metalHUD = false
     var moltenVKFastMath = false
-    /// The most frames per second DXMT, DXVK and D9VK show. 0 is no limit.
+    /// The most frames per second to show, which every renderer but WineD3D keeps to. 0 is no limit.
     var frameLimit = 0
     var retinaMode = false
     var fontSmoothing = false

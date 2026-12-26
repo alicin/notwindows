@@ -279,25 +279,23 @@ struct GameSettingsPage: View {
     /// Why the renderer the game uses can't limit frames. Without knowing which it uses, either will do.
     private var frameLimitLock: String? {
         if lacksRendererHooks { return "\(engine?.displayName ?? "This engine") always draws through WineD3D, which can't limit frames." }
-        let isModernLimited = effective.direct3DBackend == .dxmt || effective.direct3DBackend == .dxvk
+        let isModernLimited = effective.direct3DBackend != .wined3d
         let isOlderLimited = effective.direct3D9Backend == .d9vk
         switch report?.graphicsAPI {
-        case .d3d12:
-            return isModernLimited ? nil : "Direct3D 12 games need D3DMetal, which can't limit frames."
-        case .d3d11, .d3d10:
-            return isModernLimited ? nil : "\(effective.direct3DBackend.shortTitle) can't limit frames. DXMT and DXVK can."
+        case .d3d12, .d3d11, .d3d10:
+            return isModernLimited ? nil : "WineD3D can't limit frames. DXMT, DXVK and D3DMetal can."
         case .d3d9, .d3d8:
             return isOlderLimited ? nil : "WineD3D can't limit frames. D9VK can."
         case .directDraw, .vulkan, .openGL:
-            return "Only games that use Direct3D 8 to 11 can be limited."
+            return "Only games that use Direct3D 8 to 12 can be limited."
         case nil:
-            return isModernLimited || isOlderLimited ? nil : "Neither renderer chosen above can limit frames. DXMT, DXVK and D9VK can."
+            return isModernLimited || isOlderLimited ? nil : "WineD3D can't limit frames. The other renderers above can."
         }
     }
 
-    /// Whether DXMT, which keeps in step with the display, can be what draws the game.
+    /// Whether DXMT or D3DMetal, which keep in step with the display, can be what draws the game.
     private var isLimitedByDisplay: Bool {
-        effective.direct3DBackend == .dxmt && report?.graphicsAPI != .d3d9 && report?.graphicsAPI != .d3d8
+        [.dxmt, .d3dmetal].contains(effective.direct3DBackend) && report?.graphicsAPI != .d3d9 && report?.graphicsAPI != .d3d8
     }
 
     private var usesVulkan: Bool { effective.direct3DBackend == .dxvk || effective.direct3D9Backend == .d9vk }

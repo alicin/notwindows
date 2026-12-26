@@ -234,7 +234,7 @@ struct FrameLimitCard: View {
 
     private var footer: String {
         var text = "Keeps the Mac cooler and quieter. If the game has a limit of its own, the lower one applies. Turn off half-rate VSync in the game, which can halve this one."
-        if let display, display.fittingRates != nil { text += " DXMT keeps in step with the display, so it offers the rates that fit \(display.refreshRate) Hz." }
+        if let display, display.fittingRates != nil { text += " DXMT and D3DMetal keep in step with the display, so these are the rates that fit \(display.refreshRate) Hz." }
         return text
     }
 

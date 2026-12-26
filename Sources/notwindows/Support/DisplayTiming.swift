@@ -1,7 +1,7 @@
 import AppKit
 
-/// When a display can show a new frame. DXMT hands frames to macOS with the least time each should stay up, and one that's
-/// due between two refreshes waits for the next. So on a 60 Hz display, a limit of 50 gives 30.
+/// When a display can show a new frame. DXMT and D3DMetal hand frames to macOS with the least time each should stay up,
+/// and one that's due between two refreshes waits for the next. So on a 60 Hz display, a limit of 50 gives 30.
 struct DisplayTiming: Equatable {
     /// Seconds between the moments the display can change, or 0 when it can at any moment.
     var granularity: TimeInterval

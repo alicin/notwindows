@@ -104,6 +104,7 @@ enum WineEnvironment {
         // winerosetta sits next to the game as a native d3d9.dll.
         if settings.wineRosetta { overrides.append("d3d9=n,b") }
         if settings.skipMono { overrides.append("mscoree=") }
+            if renderers.direct3DBackend == .d3dmetal { env["D3DM_MAX_FPS"] = String(settings.frameLimit) }
         if settings.skipGecko { overrides.append("mshtml=") }
         overrides += settings.dllOverrides
             .filter { !$0.name.trimmingCharacters(in: .whitespaces).isEmpty }
