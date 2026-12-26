@@ -1,30 +1,30 @@
 import AppKit
 import SwiftUI
 
-/// What the library draws for a game: its icon, and the colours and blurred backdrop made from it.
+/// What the library draws for a game: its icon and cover, and the colours and blurred backdrop made from the cover, or
+/// from the icon without one.
 struct Artwork: @unchecked Sendable {
-    var icon: NSImage
+    var icon: NSImage?
+    var cover: NSImage?
     var palette: IconPalette?
     var backdrop: NSImage?
 
     /// The game's artwork from disk. Colours and backdrop take a while to make, so they're kept next to the icon and
     /// made again only when it changes.
     static func load(for game: Game) -> Artwork? {
-        guard let icon = NSImage(contentsOf: game.iconURL) else { return nil }
-        let stamp = FileStamp(game.iconURL)
+        let icon = NSImage(contentsOf: game.iconURL)
+        let cover = NSImage(contentsOf: game.coverURL)
+        guard let source = cover ?? icon else { return nil }
+        let stamp = FileStamp(cover == nil ? game.iconURL : game.coverURL)
         if let data = try? Data(contentsOf: game.artworkCacheURL), let saved = try? PropertyListDecoder().decode(Saved.self, from: data),
            saved.version == Saved.currentVersion, saved.stamp == stamp {
-            return Artwork(icon: icon, palette: saved.palette, backdrop: NSImage(data: saved.backdrop))
+            return Artwork(icon: icon, cover: cover, palette: saved.palette, backdrop: NSImage(data: saved.backdrop))
         }
-        let artwork = make(from: icon)
+        let artwork = Artwork(icon: icon, cover: cover, palette: source.palette(), backdrop: source.backdrop())
         if let stamp, let saved = Saved(artwork, stamp: stamp), let data = try? PropertyListEncoder().encode(saved) {
             try? data.write(to: game.artworkCacheURL, options: .atomic)
         }
         return artwork
-    }
-
-    static func make(from icon: NSImage) -> Artwork {
-        Artwork(icon: icon, palette: icon.palette(), backdrop: icon.backdrop())
     }
 
     private struct Saved: Codable {

@@ -518,6 +518,7 @@ struct GameCard: View {
     var showsPlaytime = false
     var isHighlighted = false
     @State private var isHovering = false
+    @State private var isDropTargeted = false
     @State private var playBounce = 0
 
     var body: some View {
@@ -528,10 +529,25 @@ struct GameCard: View {
         VStack(alignment: .leading, spacing: 10) {
             ZStack {
                 ArtworkBackground(backdrop: library.backdrops[game.id], palette: palette)
-                GameIconView(icon: icon, size: 88)
-                    .shadow(color: .black.opacity(0.4), radius: isHovering ? 16 : 9, y: isHovering ? 10 : 4)
-                    .scaleEffect(isHovering ? 1.08 : 1)
-                    .offset(y: isHovering && state == .idle ? -6 : 0)
+                if let cover = library.covers[game.id] {
+                    // Whole, since titles sit at the edges of box art.
+                    Color.clear.overlay {
+                        Image(nsImage: cover)
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fit)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.white.opacity(0.15)))
+                    }
+                    .padding(12)
+                    .shadow(color: .black.opacity(0.45), radius: isHovering ? 16 : 9, y: isHovering ? 10 : 4)
+                    .scaleEffect(isHovering ? 1.03 : 1)
+                } else {
+                    GameIconView(icon: icon, size: 88)
+                        .shadow(color: .black.opacity(0.4), radius: isHovering ? 16 : 9, y: isHovering ? 10 : 4)
+                        .scaleEffect(isHovering ? 1.08 : 1)
+                        .offset(y: isHovering && state == .idle ? -6 : 0)
+                }
 
                 if isHovering || state.isBusy {
                     LinearGradient(colors: [.clear, .black.opacity(0.45)], startPoint: .center, endPoint: .bottom)
@@ -554,7 +570,7 @@ struct GameCard: View {
                 if state.isRunning { RunningGlow() }
             }
             .overlay {
-                if isHighlighted { RoundedRectangle(cornerRadius: 21, style: .continuous).inset(by: -4).strokeBorder(Color.accentColor, lineWidth: 3) }
+                if isHighlighted || isDropTargeted { RoundedRectangle(cornerRadius: 21, style: .continuous).inset(by: -4).strokeBorder(Color.accentColor, lineWidth: 3) }
             }
             .overlay(alignment: .topLeading) {
                 if game.isSteamGame {
@@ -609,6 +625,14 @@ struct GameCard: View {
         .onTapGesture { navigation.selection = .game(game.id) }
         .gameAccessibility(game, state: state)
         .contextMenu { GameContextMenu(game: game) }
+        .onDrop(of: [.image], isTargeted: $isDropTargeted) { providers in
+            // Finder offers pictures as data too. Anything else, such as an .exe, is for the window.
+            _ = providers.first?.loadDataRepresentation(for: .image) { data, _ in
+                guard let data else { return }
+                Task { @MainActor in library.setCover(data, for: game.id) }
+            }
+            return true
+        }
         .animation(.spring(response: 0.4, dampingFraction: 0.8), value: state)
         .animation(.spring(response: 0.35, dampingFraction: 0.6), value: game.isFavorite)
         .help(game.name)

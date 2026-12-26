@@ -32,6 +32,10 @@ private struct GeneralSettingsView: View {
                 Text("Smart Setup")
             }
             Section("Library") {
+                Toggle(isOn: Binding(get: { library.downloadsCovers }, set: { library.downloadsCovers = $0 })) {
+                    Text("Download cover art")
+                    Text("Gets covers Steam hasn't already downloaded from its store, looking games from elsewhere up by name.")
+                }
                 LabeledContent("Games") { Text("\(library.games.count)") }
                 LabeledContent("Location") {
                     HStack {

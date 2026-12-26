@@ -107,15 +107,21 @@ enum ProtocolRegistry {
     }
 
     /// Decodes a REGEDIT string value: `"\"C:\\x.exe\" \"%1\""` → `"C:\x.exe" "%1"`.
-    private static func unquote(_ value: String) -> String {
+    static func unquote(_ value: String) -> String {
         guard value.hasPrefix("\""), value.hasSuffix("\""), value.count >= 2 else { return value }
-        var result = ""
-        var escaping = false
-        for ch in value.dropFirst().dropLast() {
-            if escaping { result.append(ch); escaping = false }
-            else if ch == "\\" { escaping = true }
-            else { result.append(ch) }
+        var units: [UInt16] = []
+        var rest = value.dropFirst().dropLast()
+        while let ch = rest.popFirst() {
+            guard ch == "\\", let escaped = rest.popFirst() else { units += String(ch).utf16; continue }
+            // Wine writes letters outside ASCII as \x and up to four digits.
+            let digits = rest.prefix(4).prefix(while: \.isHexDigit)
+            if escaped == "x", let unit = UInt16(digits, radix: 16) {
+                units.append(unit)
+                rest = rest.dropFirst(digits.count)
+            } else {
+                units += String(escaped).utf16
+            }
         }
-        return result
+        return String(decoding: units, as: UTF16.self)
     }
 }

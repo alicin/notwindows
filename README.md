@@ -33,12 +33,15 @@ notwindows keeps your Windows games in one library. Each game gets its own prefi
 
 ## Features
 
-- **Library:** icons from each `.exe`, favorites, recently played, sorting, search and playtime. Games started from a launcher (Steam, Battle.net, …) count as running until their last process exits.
-- **Per-game settings:** Direct3D 10–12 through WineD3D, DXMT, DXVK or D3DMetal; Direct3D 8/9 through WineD3D or D9VK; cnc-ddraw; MoltenVK or KosmicKrisp; Retina, HUDs, MSync/ESync, AVX, key mapping, Windows version, DLL overrides and environment variables.
+- **Library:** cover art from Steam (or drop in your own image) and icons from each `.exe`, favorites, filters, recently played, sorting, search and playtime. Games started from a launcher (Steam, Battle.net, …) count as running until their last process exits.
+- **Per-game settings:** Direct3D 10–12 through WineD3D, DXMT, DXVK or D3DMetal; Direct3D 8/9 through WineD3D or D9VK; cnc-ddraw; MoltenVK or KosmicKrisp; Retina, HUDs, MSync/ESync, AVX, key mapping, frame limit, Windows version, DLL overrides and environment variables. Save one game's settings as the defaults for new ones, or reset a game to them.
 - **Old 32-bit games:** CrossOver's 32-bit engine, WineRosetta for 32-bit World of Warcraft clients and experimental [rosettax87](https://github.com/Lifeisawful/rosettax87_jit) for fast x87 math.
 - **Smart Setup:** reads the executable (engine, DirectX, x87-heavy math, launchers, Steam DRM), matches the game against [Mac rules](Resources/mac-rules.json) for known games and engines, Steam's launch options, [umu-protonfixes](https://github.com/Open-Wine-Components/umu-protonfixes), [Lutris](https://lutris.net), [ProtonDB](https://www.protondb.com), [PCGamingWiki](https://www.pcgamingwiki.com) and [AppleGamingWiki](https://www.applegamingwiki.com), and suggests settings, engines and `.ini` changes with their sources. After a crash it reads the log for fixes, and a setup that played well is marked known good. Installs always wait for your review.
 - **Share settings:** export a game's setup to a `.notwindows` file that anyone can import, or [share it with the community](community/), where Smart Setup lists it for other players of the game. It carries the settings, launch arguments, engine, Winetricks components, `.ini` changes and the Mac it ran on, but not your paths or play history.
 - **Steam library:** install Windows Steam once and every game you install through it shows up as its own entry, with its own settings.
+- **Save backups:** copy a game's saves to a zip and restore them later, using PCGamingWiki's save locations where known. Resetting a prefix, or removing or uninstalling a game, offers a backup first.
+- **Shortcuts:** start recent games from the Dock menu, or make a shortcut app that Spotlight finds.
+- **Uninstall:** through Steam or the game's own uninstaller, or by moving its folder to the Trash. Files outside a prefix are only shown in Finder.
 - **Browser sign-ins:** links like `jagex://` or `com.epicgames.launcher://` that Safari opens are handed back to the launcher in the right prefix.
 - **Tools:** winecfg, regedit, Task Manager, a Winetricks browser with every verb, running programs in a prefix, and logs. Add installed games, run setup files, import Sikarugir/Wineskin wrappers, or drop an `.exe` on the window.
 - **Engines:** Sikarugir, CrossOver (including 32-bit), GPTK and Whisky builds from Sikarugir's releases, plus upstream Wine Devel and Staging from Gcenx's macOS builds. Each engine shows what it supports, and settings it can't use are locked with the reason.
@@ -61,7 +64,7 @@ On first launch notwindows offers the runtime (~96 MB) and an engine (~167 MB). 
 
 ## Development
 
-Run `swift test`, build with `scripts/build-app.sh debug`, and set `NOTWINDOWS_HOME` to point the app at a separate library. Everything else lives in `~/Library/Application Support/notwindows`: `Engines`, `Runtime`, and one folder per game under `Games`.
+Run `swift test`, build with `scripts/build-app.sh debug`, and set `NOTWINDOWS_HOME` to point the app at a separate library. Everything else lives in `~/Library/Application Support/notwindows`: `Engines`, `Runtime`, one folder per game under `Games`, and save backups under `Backups`.
 
 At launch, [`WineEnvironment`](Sources/notwindows/Wine/WineEnvironment.swift) turns a game's settings into the environment Sikarugir's wrapper launcher exports, so renderer DLLs load straight from the shared runtime and nothing is copied into the prefix.
 

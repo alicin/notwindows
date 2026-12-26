@@ -194,6 +194,8 @@ struct GameSettings: Codable, Hashable {
     var dxvkHUD: DXVKHUD = .off
     var metalHUD = false
     var moltenVKFastMath = false
+    /// The most frames per second DXMT, DXVK and D9VK show. 0 is no limit.
+    var frameLimit = 0
     var retinaMode = false
     var fontSmoothing = false
 
@@ -239,6 +241,7 @@ struct GameSettings: Codable, Hashable {
         dxvkHUD = (try? c.decodeIfPresent(DXVKHUD.self, forKey: .dxvkHUD)) ?? d.dxvkHUD
         metalHUD = (try? c.decodeIfPresent(Bool.self, forKey: .metalHUD)) ?? d.metalHUD
         moltenVKFastMath = (try? c.decodeIfPresent(Bool.self, forKey: .moltenVKFastMath)) ?? d.moltenVKFastMath
+        frameLimit = (try? c.decodeIfPresent(Int.self, forKey: .frameLimit)) ?? d.frameLimit
         retinaMode = (try? c.decodeIfPresent(Bool.self, forKey: .retinaMode)) ?? d.retinaMode
         fontSmoothing = (try? c.decodeIfPresent(Bool.self, forKey: .fontSmoothing)) ?? d.fontSmoothing
         msync = (try? c.decodeIfPresent(Bool.self, forKey: .msync)) ?? d.msync

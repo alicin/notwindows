@@ -27,6 +27,16 @@ struct Game: Codable, Identifiable, Hashable {
     var libraryStatus = LibraryStatus.shown
     /// Identifies the Steam install script last run for the game, which only needs running again when it changes.
     var appliedInstallScript: String?
+    var coverChoice = CoverChoice.automatic
+
+    /// Where the game's cover comes from.
+    enum CoverChoice: String, Codable {
+        /// Steam's, when there is one.
+        case automatic
+        case custom
+        /// Always the design made from the icon.
+        case none
+    }
 
     /// Whether the library lists the game. Its settings and playtime are kept either way.
     enum LibraryStatus: String, Codable {
@@ -65,6 +75,7 @@ struct Game: Codable, Identifiable, Hashable {
         lastSession = try? c.decodeIfPresent(PlaySession.self, forKey: .lastSession)
         knownGood = try? c.decodeIfPresent(KnownGoodSetup.self, forKey: .knownGood)
         appliedInstallScript = try? c.decodeIfPresent(String.self, forKey: .appliedInstallScript)
+        coverChoice = (try? c.decodeIfPresent(CoverChoice.self, forKey: .coverChoice)) ?? .automatic
         libraryStatus = (try? c.decodeIfPresent(LibraryStatus.self, forKey: .libraryStatus)) ?? .shown
     }
 
@@ -117,13 +128,17 @@ struct Game: Codable, Identifiable, Hashable {
         return url
     }
 
-    /// The prefix user's Documents folder, which Wine links to the Mac's own Documents.
-    var documentsFolder: URL? {
+    /// The folder of the prefix's Windows user.
+    var userFolder: URL? {
         let users = driveC.appendingPathComponent("users", isDirectory: true)
         let names = ((try? FileManager.default.contentsOfDirectory(atPath: users.path)) ?? []).filter { $0 != "Public" }
         let user = names.contains(NSUserName()) ? NSUserName() : names.sorted().first
-        guard let user else { return nil }
-        let home = users.appendingPathComponent(user, isDirectory: true)
+        return user.map { users.appendingPathComponent($0, isDirectory: true) }
+    }
+
+    /// The prefix user's Documents folder, which Wine links to the Mac's own Documents.
+    var documentsFolder: URL? {
+        guard let home = userFolder else { return nil }
         // Wine before 5.0 called it "My Documents".
         return ["Documents", "My Documents"].map { home.appendingPathComponent($0, isDirectory: true) }.first(where: \.exists)
     }

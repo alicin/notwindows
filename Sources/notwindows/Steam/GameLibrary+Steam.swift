@@ -53,12 +53,7 @@ extension GameLibrary {
             game.steamAppID = app.appID
             game.installDirectory = app.installDirectory.path
             game.externalPrefixPath = launcher.prefixURL.path
-            game.settings.msync = launcher.settings.msync
-            game.settings.esync = launcher.settings.esync
-            if let executable, WineRosetta.isLegacyWoW(executable) {
-                game.settings.wineRosetta = true
-                game.settings.direct3D9Backend = .d9vk
-            }
+            game.settings = startingSettings(for: game)
             save(game)
             if executable != nil { refreshIconFromExecutable(game.id) }
             added.append(game)
@@ -88,6 +83,7 @@ extension GameLibrary {
             if !removed.isEmpty { parts.append("\(removed.count) no longer installed, settings and playtime kept") }
             show(Toast(symbol: "cloud.fill", title: "Steam library updated", detail: parts.joined(separator: " · ").capitalizedFirst, tint: .blue), for: new.count == 1 ? new[0].id : nil)
         }
+        if !new.isEmpty { findCovers(for: new.map(\.id)) }
         for game in added where game.executableURL != nil {
             Task { await analyzeCompatibility(game.id, autoApply: autoApplyCompat) }
         }

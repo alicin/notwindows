@@ -138,6 +138,7 @@ struct GameSettingsPage: View {
             }
         }
 
+        SaveBackupsCard(gameID: gameID)
         PrefixCard(gameID: gameID, showWinetricks: actions.showWinetricks)
     }
 
@@ -226,6 +227,8 @@ struct GameSettingsPage: View {
             ToggleRow(title: "Font smoothing", isOn: setting(\.fontSmoothing))
         }
 
+        FrameLimitCard(limit: setting(\.frameLimit), locked: frameLimitLock)
+
         ShaderCacheCard(gameID: gameID, isCaching: effective.direct3DBackend == .dxmt || usesVulkan)
 
         let vulkanLock: String? = usesVulkan ? nil
@@ -270,6 +273,23 @@ struct GameSettingsPage: View {
                       detail: game.settings.vulkanDriver == .moltenVK ? nil : "Only affects MoltenVK.",
                       isOn: game.settings.vulkanDriver == .moltenVK ? setting(\.moltenVKFastMath) : .constant(false))
                 .disabled(game.settings.vulkanDriver != .moltenVK)
+        }
+    }
+
+    /// Why the renderer the game uses can't limit frames. Without knowing which it uses, either will do.
+    private var frameLimitLock: String? {
+        if lacksRendererHooks { return "\(engine?.displayName ?? "This engine") always draws through WineD3D, which can't limit frames." }
+        let isModernLimited = effective.direct3DBackend == .dxmt || effective.direct3DBackend == .dxvk
+        let isOlderLimited = effective.direct3D9Backend == .d9vk
+        switch report?.graphicsAPI {
+        case .d3d12, .d3d11, .d3d10:
+            return isModernLimited ? nil : "\(effective.direct3DBackend.shortTitle) can't limit frames. DXMT and DXVK can."
+        case .d3d9, .d3d8:
+            return isOlderLimited ? nil : "WineD3D can't limit frames. D9VK can."
+        case .directDraw, .vulkan, .openGL:
+            return "Only games that use Direct3D 8 to 11 can be limited."
+        case nil:
+            return isModernLimited || isOlderLimited ? nil : "Neither renderer chosen above can limit frames. DXMT, DXVK and D9VK can."
         }
     }
 
@@ -446,12 +466,23 @@ struct GameSettingsPage: View {
             }
         }
 
+        DefaultSettingsCard(gameID: gameID)
+
         SettingsCard(title: "Danger zone", symbol: "exclamationmark.triangle.fill", tint: .red) {
         } content: {
             if game.externalPrefixPath == nil {
                 SettingRow(title: "Reset prefix", detail: "Moves the prefix, with everything installed in it and its save files, to the Trash and creates a fresh one.") {
                     Button("Reset Prefix…", role: .destructive) { confirmReset() }
                         .disabled(([game] + library.prefixMates(of: game)).contains { library.state(of: $0.id).isBusy })
+                }
+                RowDivider()
+            }
+            if !game.isSteamLauncher {
+                SettingRow(title: "Uninstall game", detail: game.isSteamGame ? "Steam deletes the game's files. Its settings and playtime stay." : "Deletes the game's files. notwindows says how before anything happens.") {
+                    Button("Uninstall…", role: .destructive) {
+                        UninstallConfirmation.present(game: game, library: library) { navigation.selection = .allGames }
+                    }
+                    .disabled(library.state(of: game.id).isBusy || game.executablePath.isEmpty)
                 }
                 RowDivider()
             }
@@ -464,7 +495,7 @@ struct GameSettingsPage: View {
                     .disabled(library.state(of: game.id).isBusy)
                 }
             } else {
-                SettingRow(title: "Remove from library", detail: "Moves this game's notwindows settings to the Trash.") {
+                SettingRow(title: "Remove from library", detail: "Moves this game's notwindows settings to the Trash, along with a prefix no other game uses.") {
                     Button("Remove…", role: .destructive) {
                         RemoveGameConfirmation.present(game: game, library: library) { navigation.selection = .allGames }
                     }
@@ -488,15 +519,11 @@ struct GameSettingsPage: View {
     }
 
     private func confirmReset() {
-        let alert = NSAlert()
-        alert.messageText = "Reset the prefix for “\(game.name)”?"
         let guests = library.prefixMates(of: game).map(\.name)
-        alert.informativeText = "The current prefix, including anything installed into it and its save files, is moved to the Trash and a fresh one is created."
+        let text = "The current prefix, including anything installed into it and its save files, is moved to the Trash and a fresh one is created."
             + (guests.isEmpty ? "" : " \(guests.formatted(.list(type: .and))) also \(guests.count == 1 ? "uses" : "use") it and will lose what's installed there.")
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Reset").hasDestructiveAction = true
-        alert.addButton(withTitle: "Cancel")
-        if alert.runModal() == .alertFirstButtonReturn { library.resetPrefix(gameID) }
+        guard let options = Confirmation.ask("Reset the prefix for “\(game.name)”?", text, button: "Reset", options: [Confirmation.backupOption]) else { return }
+        library.resetPrefix(gameID, backingUp: options[0])
     }
 }
 

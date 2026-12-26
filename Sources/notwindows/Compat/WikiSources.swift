@@ -7,8 +7,30 @@ enum WikiText {
         guard let start = text.range(of: "{{" + name, options: .caseInsensitive) else { return nil }
         // The name must end there, so "{{API" doesn't match "{{APIs".
         if let next = text[start.upperBound...].first, !(next == "|" || next == "}" || next.isWhitespace) { return nil }
+        var parameters: [String: String] = [:]
+        for part in splitTopLevel(String(body(at: start.lowerBound, in: text).dropFirst(name.count))).dropFirst() {
+            guard let equals = part.firstIndex(of: "=") else { continue }
+            let key = part[..<equals].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            parameters[key] = part[part.index(after: equals)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return parameters
+    }
+
+    /// The unnamed parameters of every `{{name|…}}` template, which can have templates inside.
+    static func lists(_ name: String, in text: String) -> [[String]] {
+        var lists: [[String]] = []
+        var rest = text.startIndex
+        while let start = text.range(of: "{{" + name + "|", options: .caseInsensitive, range: rest..<text.endIndex) {
+            lists.append(splitTopLevel(String(body(at: start.lowerBound, in: text).dropFirst(name.count + 1))).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+            rest = start.upperBound
+        }
+        return lists
+    }
+
+    /// What's between the brackets of the template or link that starts at `start`.
+    private static func body(at start: String.Index, in text: String) -> String {
         var depth = 0
-        var index = start.lowerBound
+        var index = start
         var body = ""
         while index < text.endIndex {
             let rest = text[index...]
@@ -28,13 +50,7 @@ enum WikiText {
             body.append(text[index])
             index = text.index(after: index)
         }
-        var parameters: [String: String] = [:]
-        for part in splitTopLevel(String(body.dropFirst(name.count))).dropFirst() {
-            guard let equals = part.firstIndex(of: "=") else { continue }
-            let key = part[..<equals].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            parameters[key] = part[part.index(after: equals)...].trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return parameters
+        return body
     }
 
     /// Splits on `|` outside nested templates and links.
@@ -84,6 +100,8 @@ struct WikiGameInfo: Equatable {
     var has64BitExecutable: Bool?
     var has32BitExecutable: Bool?
     var steamAppIDs: [Int] = []
+    /// Where Windows versions keep save files, in the wiki's notation: `{{p|localappdata}}\TekkenGame\Saved\SaveGames\`.
+    var savePaths: [String] = []
 
     init(page: String, wikitext: String) {
         self.page = page
@@ -96,6 +114,10 @@ struct WikiGameInfo: Equatable {
             has64BitExecutable = api["windows 64-bit exe"].flatMap(Self.flag)
             has32BitExecutable = api["windows 32-bit exe"].flatMap(Self.flag)
         }
+        savePaths = WikiText.lists("Game data/saves", in: wikitext).filter { !["os x", "macos", "linux"].contains($0.first?.lowercased() ?? "") }
+            .flatMap { $0.dropFirst() }
+            .map { $0.replacingOccurrences(of: #"(?s)<ref[^>]*/>|<ref[^>]*>.*?</ref>|<!--.*?-->"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
     }
 
     private static func flag(_ value: String) -> Bool? {

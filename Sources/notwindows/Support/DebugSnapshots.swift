@@ -24,7 +24,7 @@ enum DebugSnapshots {
         let argument = parts.count > 1 ? parts[1] : ""
         switch parts.first {
         case "snapshot":
-            let window = NSApp.orderedWindows.first { $0.isVisible && $0.contentView != nil && $0.frame.width > 300 }
+            let window = NSApp.modalWindow ?? NSApp.orderedWindows.first { $0.isVisible && $0.contentView != nil && $0.frame.width > 300 }
             guard let view = window?.contentView?.superview ?? window?.contentView,
                   let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
             view.cacheDisplay(in: view.bounds, to: rep)
@@ -122,6 +122,35 @@ enum DebugSnapshots {
             if let scope = LibraryScope(rawValue: argument) { navigation.scope = scope }
         case "import":
             SettingsTransfer.open(URL(fileURLWithPath: argument), library: library, navigation: navigation)
+        case "shortcut":
+            // shortcut:<game name>|<folder> makes the game's shortcut app there.
+            let pieces = argument.split(separator: "|").map(String.init)
+            if pieces.count == 2, let game = library.games.first(where: { $0.name == pieces[0] }) {
+                let result = Result { try LaunchShortcuts.create(for: game, in: URL(fileURLWithPath: pieces[1]), icon: library.icons[game.id]) }
+                print("shortcut:", result)
+                fflush(stdout)
+            }
+        case "confirm":
+            // confirm:<remove|uninstall>|<game name> asks as the menu does, without holding up the main queue.
+            let pieces = argument.split(separator: "|").map(String.init)
+            if pieces.count == 2, let game = library.games.first(where: { $0.name == pieces[1] }) {
+                RunLoop.main.perform {
+                    MainActor.assumeIsolated {
+                        if pieces[0] == "remove" { RemoveGameConfirmation.present(game: game, library: library) {} } else { UninstallConfirmation.present(game: game, library: library) {} }
+                    }
+                }
+            }
+        case "backup":
+            if let game = library.games.first(where: { $0.name == argument }) { library.backUpSaves(game.id) }
+        case "open":
+            if let url = URL(string: argument) { navigation.open([url], into: library) }
+        case "scroll":
+            // scroll:<0…1> scrolls the main window's tallest list.
+            func views(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(views) }
+            if let content = NSApp.windows.first(where: { $0.isVisible && $0.frame.width > 300 })?.contentView,
+               let list = views(content).filter({ $0.frame.width > 500 }).max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }), let document = list.documentView {
+                document.scroll(NSPoint(x: 0, y: (document.frame.height - list.contentSize.height) * (Double(argument) ?? 0)))
+            }
         case "log":
             logHandler?()
         case "apply":

@@ -15,7 +15,7 @@ struct FakeWine {
     static let wine = #"""
     #!/bin/sh
     cd "$WINEPREFIX" 2>/dev/null
-    echo "$*" >> calls.log
+    printf '%s\n' "$*" >> calls.log
     case "$1" in
     wineboot) sleep 0.5; mkdir -p drive_c; echo "#arch=win64" > system.reg ;;
     regedit) grep -q '"ActiveUser"=dword:00000000' "$3" && echo cleared >> calls.log; exit 0 ;;
@@ -25,7 +25,10 @@ struct FakeWine {
         [ -f activeuser ] && [ "$5" = ActiveUser ] && echo "    ActiveUser    REG_DWORD    0x2a"
         exit 0 ;;
     taskkill) [ -f stubborn ] || rm -f running ;;
-    *) [ "$2" = -shutdown ] && { rm -f running; exit 0; }
+    /nowhere/*) exit 1 ;;
+    *unins000.exe) [ -f cancels ] || rm -rf drive_c/Games/Listed; exit 0 ;;
+    *) case "$2" in steam://*) exit 0 ;; esac
+       [ "$2" = -shutdown ] && { rm -f running; exit 0; }
        touch running; while [ -f running ]; do sleep 0.1; done ;;
     esac
     """#
@@ -48,6 +51,13 @@ struct FakeWine {
         try makeFile("Runtime/Template-1/Contents/Frameworks/renderer/dxmt/version", in: home, contents: Data("1".utf8))
         library = GameLibrary(engines: EngineManager(), runtime: RuntimeManager())
         library.closeGracePeriod = 1
+        library.downloadsCovers = false
+        library.usesWiki = false
+        let trash = home.appendingPathComponent("Trash")
+        library.moveToTrash = {
+            try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: $0, to: trash.appendingPathComponent(UUID().uuidString))
+        }
     }
 
     func addGame(_ name: String, initialized: Bool = true) throws -> Game {

@@ -108,7 +108,7 @@ extension GameLibrary {
             + " \(old.displayName) stays installed."
         alert.addButton(withTitle: "Switch")
         alert.addButton(withTitle: "Not Now")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard await Confirmation.outsideTask({ alert.runModal() }) == .alertFirstButtonReturn else { return }
         moveGames(from: old, to: new)
     }
 

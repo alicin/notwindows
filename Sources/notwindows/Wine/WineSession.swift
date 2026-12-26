@@ -83,7 +83,8 @@ struct WineSession {
     /// Imports a .reg document into the prefix with regedit.
     func importRegistry(_ document: String, log: URL) async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("notwindows-\(UUID().uuidString).reg")
-        try document.write(to: file, atomically: true, encoding: .utf8)
+        // regedit takes a file without a byte order mark for the Windows code page, which garbles other letters.
+        try document.write(to: file, atomically: true, encoding: document.allSatisfy(\.isASCII) ? .utf8 : .utf16)
         defer { try? FileManager.default.removeItem(at: file) }
         var env = environment
         env["WINEDEBUG"] = "-all"

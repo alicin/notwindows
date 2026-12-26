@@ -547,7 +547,7 @@ extension GameLibrary {
     // MARK: Resetting
 
     /// Wipes and recreates a managed prefix. Installed games inside it are lost.
-    func resetPrefix(_ id: UUID) {
+    func resetPrefix(_ id: UUID, backingUp: Bool = false) {
         guard let game = game(id), game.externalPrefixPath == nil else { return }
         if let user = activeUser(of: game) {
             alert = AppAlert(title: "The prefix is in use", message: "Stop \(user.name) first, then reset the prefix.")
@@ -556,10 +556,25 @@ extension GameLibrary {
         guard let activity = begin(id, "Resetting…") else { return }
         Task {
             defer { end(activity) }
+            if backingUp {
+                do {
+                    progress(activity, "Backing up saves…")
+                    try await packSaves(of: game, reason: .beforeReset)
+                    progress(activity, "Resetting…")
+                } catch {
+                    report("Couldn't back up \(game.name)'s saves, so the prefix wasn't reset", error)
+                    return
+                }
+                guard isCurrent(activity) else { return }
+                if let mate = prefixMates(of: game).first(where: { state(of: $0.id).isBusy }) {
+                    alert = AppAlert(title: "The prefix is in use", message: "Stop \(mate.name) first, then reset the prefix.")
+                    return
+                }
+            }
             if game.prefixURL.exists {
                 if let session = session(for: id) { await session.killAll() }
                 do {
-                    try FileManager.default.trashItem(at: game.prefixURL, resultingItemURL: nil)
+                    try moveToTrash(game.prefixURL)
                 } catch {
                     report("Couldn't move \(game.name)'s prefix to the Trash", error)
                     return

@@ -40,6 +40,8 @@ final class GameLibrary {
     private(set) var icons: [UUID: NSImage] = [:]
     private(set) var palettes: [UUID: IconPalette] = [:]
     private(set) var backdrops: [UUID: NSImage] = [:]
+    var covers: [UUID: NSImage] = [:]
+    @ObservationIgnored var coverTask: Task<Void, Never>?
     private(set) var toast: (toast: Toast, gameID: UUID?)?
     private(set) var candidates: [UUID: [ExecutableScanner.Candidate]] = [:]
     var winetricksJobs: [UUID: WinetricksJob] = [:]
@@ -67,6 +69,10 @@ final class GameLibrary {
     /// The way back from imported or reset settings, until notwindows quits.
     var settingsUndo: [UUID: SettingsUndo] = [:]
     var appRelease: AppRelease?
+    /// What new games start with, when the player has chosen it.
+    var defaultSettings: GameSettings?
+    /// Picks up games left running, right after notwindows opens.
+    @ObservationIgnored private(set) var resumeTask: Task<Void, Never>?
     var dismissedUpdates: Set<String> = []
     @ObservationIgnored private var toastQueue: [(toast: Toast, gameID: UUID?)] = []
     @ObservationIgnored private var toastTask: Task<Void, Never>?
@@ -85,6 +91,17 @@ final class GameLibrary {
     var autoApplyCompat = UserDefaults.standard.object(forKey: "autoApplyCompat") as? Bool ?? true {
         didSet { UserDefaults.standard.set(autoApplyCompat, forKey: "autoApplyCompat") }
     }
+    /// Fetches covers Steam's own client doesn't have from its store.
+    var downloadsCovers = UserDefaults.standard.object(forKey: "downloadsCovers") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(downloadsCovers, forKey: "downloadsCovers")
+            if downloadsCovers, !oldValue { findCovers() }
+        }
+    }
+    /// Tests put things elsewhere.
+    @ObservationIgnored var moveToTrash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+    /// Asks PCGamingWiki where a game keeps its saves. Tests turn it off.
+    @ObservationIgnored var usesWiki = true
     var alert: AppAlert?
 
     let engines: EngineManager
@@ -107,11 +124,12 @@ final class GameLibrary {
         self.engines = engines
         self.runtime = runtime
         Paths.ensureDirectories()
+        defaultSettings = Self.readDefaultSettings()
         load()
         syncAllSteamLibraries(announce: false)
         refreshLinkHandlers()
         startWatching()
-        Task { await resumeSessions() }
+        resumeTask = Task { await resumeSessions() }
     }
 
     // MARK: Library
@@ -135,7 +153,10 @@ final class GameLibrary {
                              message: "These files are damaged or can't be opened. Nothing was changed or deleted:\n\n"
                                 + unreadable.map { ($0 as NSString).abbreviatingWithTildeInPath }.joined(separator: "\n"))
         }
-        artworkTask = Task { await loadArtwork() }
+        artworkTask = Task {
+            await loadArtwork()
+            findCovers()
+        }
     }
 
     /// Reads every game's artwork off the main thread, so the window doesn't wait for it.
@@ -156,10 +177,13 @@ final class GameLibrary {
     /// Puts artwork on screen in one change per kind, however many games it's for.
     private func show(_ artwork: [UUID: Artwork]) {
         guard !artwork.isEmpty else { return }
-        icons.merge(artwork.mapValues(\.icon)) { $1 }
+        icons.merge(artwork.compactMapValues(\.icon)) { $1 }
+        covers.merge(artwork.compactMapValues(\.cover)) { $1 }
         palettes.merge(artwork.compactMapValues(\.palette)) { $1 }
         backdrops.merge(artwork.compactMapValues(\.backdrop)) { $1 }
     }
+
+    func replaceArtwork(_ artwork: Artwork, for id: UUID) { show([id: artwork]) }
 
     func game(_ id: UUID?) -> Game? {
         guard let id else { return nil }
@@ -253,13 +277,14 @@ final class GameLibrary {
             return false
         }
         do {
-            try FileManager.default.trashItem(at: game.directory, resultingItemURL: nil)
+            try moveToTrash(game.directory)
         } catch {
             report("Couldn't move \(game.name) to the Trash", error)
             return false
         }
         games.removeAll { $0.id == game.id }
         icons[game.id] = nil
+        covers[game.id] = nil
         palettes[game.id] = nil
         backdrops[game.id] = nil
         states[game.id] = nil
@@ -284,8 +309,10 @@ final class GameLibrary {
             try? FileManager.default.removeItem(at: game.iconURL)
             try? FileManager.default.removeItem(at: game.artworkCacheURL)
             icons[id] = nil
-            palettes[id] = nil
-            backdrops[id] = nil
+            if covers[id] == nil {
+                palettes[id] = nil
+                backdrops[id] = nil
+            }
         }
     }
 
@@ -312,10 +339,7 @@ final class GameLibrary {
         var game = Game(name: name ?? Self.suggestedName(for: executable), executablePath: executable.path)
         game.engineName = engine
         if let prefix { shareGame(&game, prefix: prefix) }
-        if WineRosetta.isLegacyWoW(executable) {
-            game.settings.wineRosetta = true
-            game.settings.direct3D9Backend = .d9vk
-        }
+        game.settings = startingSettings(for: game)
         save(game)
         refreshIconFromExecutable(game.id)
         let id = game.id
@@ -333,6 +357,7 @@ final class GameLibrary {
         var created = Game(name: name)
         created.engineName = engine
         if let prefix { shareGame(&created, prefix: prefix) }
+        created.settings = startingSettings(for: created)
         let game = created
         save(game)
         refreshIconFromExecutable(game.id, from: setup)
@@ -420,6 +445,7 @@ final class GameLibrary {
             guard let game = game(id) else { return }
             report = await analyze(game, match: match)
             compatReports[id] = report
+            findCovers(for: [id])
             guard autoApply else { return }
             let state = compatState(id)
             let settings = report.suggestions.filter {

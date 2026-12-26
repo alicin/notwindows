@@ -195,6 +195,11 @@ actor CompatSources {
         }
     }
 
+    /// Steam's portrait cover for an app. Older games don't have one.
+    func cover(steamAppID: Int) async -> Data? {
+        try? await fetch(CoverArt.storeURL(appID: steamAppID), cacheName: "cover-\(steamAppID).jpg", maxAge: 30 * 86_400, isUsable: CoverArt.isImage)
+    }
+
     // MARK: Fixes
 
     /// Looks up a protonfix by Steam app ID or umu ID and returns (file name, source).

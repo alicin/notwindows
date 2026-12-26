@@ -44,6 +44,8 @@ struct GameHeaderView: View {
                     Button("Choose Icon…") { chooseIcon() }
                     Button("Use Executable's Icon") { library.refreshIconFromExecutable(game.id) }
                         .disabled(game.executableURL == nil)
+                    Divider()
+                    CoverMenu(game: game)
                 }
                 .help("Drop an image here to change the icon")
 

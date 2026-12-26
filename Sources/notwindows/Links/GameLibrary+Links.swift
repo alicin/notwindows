@@ -120,46 +120,19 @@ extension GameLibrary {
     }
 
     nonisolated private static func installLinkHelper(scheme: String, displayName: String) throws {
-        guard let binary = Bundle.main.url(forAuxiliaryExecutable: "notwindows-link-helper") else {
+        guard let binary = Bundle.main.url(forAuxiliaryExecutable: HelperApp.executable) else {
             throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "The link helper is missing from the app bundle."])
         }
         let app = helperURL(for: scheme)
-        let contents = app.appendingPathComponent("Contents", isDirectory: true)
-        let infoURL = contents.appendingPathComponent("Info.plist")
         let identifierSuffix = scheme.replacingOccurrences(of: #"[^A-Za-z0-9.-]"#, with: "-", options: .regularExpression)
-        let info: [String: Any] = [
-            "CFBundleIdentifier": "com.bunniesinc.notwindows.link.\(identifierSuffix)",
-            "CFBundleName": "\(displayName) (notwindows)",
-            "CFBundleDisplayName": "\(displayName) (notwindows)",
-            "CFBundleExecutable": "notwindows-link-helper",
-            "CFBundlePackageType": "APPL",
-            "CFBundleVersion": "1",
-            "CFBundleShortVersionString": "1.0",
-            "LSUIElement": true,
-            "LSMinimumSystemVersion": "14.0",
-            "NotWindowsAppPath": Bundle.main.bundleURL.path,
-            "CFBundleURLTypes": [["CFBundleURLName": "\(scheme) links via notwindows", "CFBundleURLSchemes": [scheme]]],
-        ]
-
-        let existing = NSDictionary(contentsOf: infoURL) as? [String: Any]
+        let name = "\(displayName) (notwindows)"
+        let existing = HelperApp.info(of: app)
         let upToDate = existing?["NotWindowsAppPath"] as? String == Bundle.main.bundleURL.path
-            && existing?["CFBundleName"] as? String == info["CFBundleName"] as? String
-            && FileManager.default.contentsEqual(atPath: binary.path, andPath: contents.appendingPathComponent("MacOS/notwindows-link-helper").path)
-
-        if !upToDate {
-            try? FileManager.default.removeItem(at: app)
-            try FileManager.default.createDirectory(at: contents.appendingPathComponent("MacOS"), withIntermediateDirectories: true)
-            try FileManager.default.copyItem(at: binary, to: contents.appendingPathComponent("MacOS/notwindows-link-helper"))
-            try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: infoURL)
-            let sign = Process()
-            sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-            sign.arguments = ["--force", "--sign", "-", app.path]
-            sign.standardOutput = FileHandle.nullDevice
-            sign.standardError = FileHandle.nullDevice
-            try sign.run()
-            sign.waitUntilExit()
-            LSRegisterURL(app as CFURL, true)
-        }
+            && existing?["CFBundleName"] as? String == name
+            && FileManager.default.contentsEqual(atPath: binary.path, andPath: app.appendingPathComponent("Contents/MacOS/\(HelperApp.executable)").path)
+        guard !upToDate else { return }
+        try HelperApp.write(app, name: name, identifier: "com.bunniesinc.notwindows.link.\(identifierSuffix)",
+                            info: ["CFBundleURLTypes": [["CFBundleURLName": "\(scheme) links via notwindows", "CFBundleURLSchemes": [scheme]]]])
     }
 
     private func makeDefault(_ app: URL, for scheme: String) {

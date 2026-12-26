@@ -45,7 +45,7 @@ struct SettingsChangeTests {
         other.direct3DBackend = .dxvk; other.direct3D9Backend = .wined3d; other.cncDDraw.toggle()
         other.vulkanDriver = other.vulkanDriver == .moltenVK ? .kosmicKrisp : .moltenVK
         other.dxvkVersion = .legacy; other.dxvkAsync.toggle(); other.dxvkHUD = .fps; other.metalHUD.toggle()
-        other.moltenVKFastMath.toggle(); other.retinaMode.toggle(); other.fontSmoothing.toggle(); other.msync.toggle()
+        other.moltenVKFastMath.toggle(); other.frameLimit = 60; other.retinaMode.toggle(); other.fontSmoothing.toggle(); other.msync.toggle()
         other.esync.toggle(); other.advertiseAVX.toggle(); other.wineRosetta.toggle(); other.rosettaX87.toggle()
         other.commandAsControl.toggle(); other.optionAsAlt.toggle(); other.disableMFiControllers.toggle()
         other.windowsVersion = .win7; other.logLevel = .verbose; other.skipMono.toggle(); other.skipGecko.toggle()

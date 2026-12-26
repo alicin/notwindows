@@ -89,6 +89,14 @@ enum WineEnvironment {
                 env["DXVK_STATE_CACHE_PATH"] = cacheDirectory.appendingPathComponent("dxvk").path
             }
         }
+        if settings.frameLimit > 0 {
+            if renderers.direct3DBackend == .dxmt { env["DXMT_CONFIG"] = "d3d11.preferredMaxFrameRate=\(settings.frameLimit)" }
+            if renderers.direct3DBackend == .dxvk || renderers.direct3D9Backend == .d9vk {
+                // DXVK 3.x replaced the variable that 1.10 and 2.3 read with settings.
+                env["DXVK_FRAME_RATE"] = String(settings.frameLimit)
+                env["DXVK_CONFIG"] = ["dxvk", "dxgi", "d3d9"].map { "\($0).maxFrameRate = \(settings.frameLimit)" }.joined(separator: "; ")
+            }
+        }
         if renderers.direct3D9Backend == .d9vk { env["WINEDLLPATH_D9VK"] = rendererPath(d9vkRendererName(for: settings)) }
         if renderers.cncDDraw { env["WINEDLLPATH_CNCD"] = rendererPath("cnc_ddraw") }
 
@@ -103,7 +111,13 @@ enum WineEnvironment {
         if !overrides.isEmpty { env["WINEDLLOVERRIDES"] = overrides.joined(separator: ";") }
 
         for variable in settings.environment where !variable.key.trimmingCharacters(in: .whitespaces).isEmpty {
-            env[variable.key.trimmingCharacters(in: .whitespaces)] = variable.value
+            let key = variable.key.trimmingCharacters(in: .whitespaces)
+            // These hold lists of settings; the player's own go last, where they win.
+            if ["DXMT_CONFIG", "DXVK_CONFIG"].contains(key), let ours = env[key] {
+                env[key] = ours + ";" + variable.value
+            } else {
+                env[key] = variable.value
+            }
         }
         return env
     }

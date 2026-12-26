@@ -349,14 +349,21 @@ struct GameContextMenu: View {
                 NSWorkspace.shared.activateFileViewerSelecting([exe])
             }
         }
+        Button("Create Shortcut App…", systemImage: "arrow.up.forward.app") { library.createShortcut(for: game.id) }
+            .disabled(game.executablePath.isEmpty)
+        Menu("Cover", systemImage: "photo") { CoverMenu(game: game) }
         Divider()
+        if !game.isSteamLauncher, game.libraryStatus != .uninstalled {
+            Button("Uninstall…", systemImage: "xmark.bin", role: .destructive) { UninstallConfirmation.present(game: game, library: library, onRemoved: leave) }
+                .disabled(state.isBusy || game.executablePath.isEmpty)
+        }
         if game.libraryStatus == .hidden {
             Button("Show in Library", systemImage: "eye") { library.setHidden(false, for: game.id) }
         } else if game.isSteamGame {
             // Steam's list would bring a removed game right back.
             Button("Hide from Library", systemImage: "eye.slash") {
                 library.setHidden(true, for: game.id)
-                if navigation.selection == .game(game.id) { navigation.selection = .allGames }
+                leave()
             }
             .disabled(state.isBusy)
         } else {
@@ -366,41 +373,12 @@ struct GameContextMenu: View {
 
     private var removeButton: some View {
         Button("Remove from Library…", systemImage: "trash", role: .destructive) {
-            RemoveGameConfirmation.present(game: game, library: library) {
-                if navigation.selection == .game(game.id) { navigation.selection = .allGames }
-            }
+            RemoveGameConfirmation.present(game: game, library: library, onRemoved: leave)
         }
     }
-}
 
-enum RemoveGameConfirmation {
-    @MainActor
-    static func present(game: Game, library: GameLibrary, onRemoved: () -> Void) {
-        if let user = library.activeUser(of: game) {
-            library.alert = AppAlert(title: "\(game.name) is in use", message: "Stop \(user.name) first, then remove \(user.id == game.id ? "it" : game.name).")
-            return
-        }
-        let alert = NSAlert()
-        alert.messageText = "Remove “\(game.name)”?"
-        let guests = game.externalPrefixPath == nil ? library.prefixMates(of: game).map(\.name) : []
-        if !guests.isEmpty {
-            alert.informativeText = "This game's notwindows settings will be moved to the Trash. Its Windows prefix stays, because \(guests.formatted(.list(type: .and))) \(guests.count == 1 ? "uses" : "use") it."
-        } else if game.externalPrefixPath == nil {
-            alert.informativeText = "The game's Windows prefix, including everything installed in it, will be moved to the Trash."
-        } else if game.externalPrefixPath?.contains(".app/") == true {
-            alert.informativeText = "This game's notwindows settings will be moved to the Trash. The imported wrapper is left untouched."
-        } else {
-            alert.informativeText = "This game's notwindows settings will be moved to the Trash. The prefix it runs in is left untouched."
-        }
-        let children = game.isSteamLauncher ? library.steamGames(of: game.id).count : 0
-        if children > 0 {
-            alert.informativeText += "\n\nIts \(children) Steam game\(children == 1 ? "" : "s") will leave the library too, with \(children == 1 ? "its" : "their") settings and playtime."
-        }
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        guard library.remove(game) else { return }
-        onRemoved()
+    /// Closes the page of a game that left the library.
+    private func leave() {
+        if navigation.selection == .game(game.id) { navigation.selection = .allGames }
     }
 }

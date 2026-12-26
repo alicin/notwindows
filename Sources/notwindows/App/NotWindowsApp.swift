@@ -28,6 +28,8 @@ final class AppNavigation {
                 if url.host == "open-url",
                    let link = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "url" })?.value {
                     library.openForwardedLink(link)
+                } else if let game = library.openLaunchLink(url) {
+                    selection = .game(game.id)
                 }
                 continue
             }
@@ -89,6 +91,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         default:
             return .terminateCancel
         }
+    }
+
+    /// The games played last, to start from the Dock.
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        guard let library else { return nil }
+        let menu = NSMenu()
+        for game in library.recentGames.prefix(5) {
+            let isBusy = library.state(of: game.id).isBusy
+            let item = NSMenuItem(title: isBusy ? "Stop \(game.name)" : game.name, action: #selector(playOrStop(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = game.id
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc private func playOrStop(_ item: NSMenuItem) {
+        guard let library, let id = item.representedObject as? UUID else { return }
+        if library.state(of: id).isBusy { library.stop(id) } else { library.play(id) }
     }
 
     func applicationWillTerminate(_ notification: Notification) { library?.flushEdits() }

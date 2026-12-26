@@ -40,6 +40,7 @@ extension GameSettings {
         compare("DXVK HUD", \.dxvkHUD, \.title)
         toggle("Metal performance HUD", \.metalHUD)
         toggle("MoltenVK fast math", \.moltenVKFastMath)
+        compare("Frame limit", \.frameLimit) { $0 > 0 ? "\($0) fps" : "Off" }
         toggle("High resolution (Retina) mode", \.retinaMode)
         toggle("Font smoothing", \.fontSmoothing)
         toggle("MSync", \.msync)
