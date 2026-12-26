@@ -11,7 +11,7 @@ struct SettingsView: View {
             LinksSettingsView()
                 .tabItem { Label("Links", systemImage: "link") }
             GeneralSettingsView()
-                .tabItem { Label("Library", systemImage: "books.vertical") }
+                .tabItem { Label("General", systemImage: "gearshape") }
         }
         .frame(width: 720, height: 640)
     }
@@ -19,9 +19,17 @@ struct SettingsView: View {
 
 private struct GeneralSettingsView: View {
     @Environment(GameLibrary.self) private var library
+    @AppStorage(Appearance.key) private var appearance = Appearance.system
 
     var body: some View {
         Form {
+            Section {
+                Picker("Appearance", selection: $appearance) {
+                    ForEach(Appearance.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: appearance) { appearance.apply() }
+            }
             Section {
                 Toggle(isOn: Binding(get: { library.autoApplyCompat }, set: { library.autoApplyCompat = $0 })) {
                     Text("Apply Smart Setup to new games")

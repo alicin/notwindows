@@ -407,6 +407,19 @@ extension LibraryTests {
 
 // MARK: - Frame limit
 
+struct AppearanceTests {
+    @MainActor @Test func overridesTheSystemOnlyWhenChosen() {
+        _ = NSApplication.shared
+        defer { NSApp.appearance = nil }
+        for (choice, name) in [(Appearance.light, NSAppearance.Name.aqua), (.dark, .darkAqua)] {
+            choice.apply()
+            #expect(NSApp.appearance?.name == name)
+        }
+        Appearance.system.apply()
+        #expect(NSApp.appearance == nil)
+    }
+}
+
 struct FrameLimitTests {
     private func environment(_ change: (inout GameSettings) -> Void) -> [String: String] {
         var settings = GameSettings()

@@ -65,6 +65,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var library: GameLibrary?
     private var pending: [URL] = []
 
+    /// Before there is a window, so none opens in the other appearance first.
+    func applicationWillFinishLaunching(_ notification: Notification) { Appearance.saved.apply() }
+
     /// Closing the window mustn't end the sessions being timed.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
