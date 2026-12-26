@@ -127,13 +127,20 @@ final class EngineManager {
         catalog.first { $0.isRecommended && $0.name.contains("Sikarugir") } ?? catalog.first(where: \.isRecommended) ?? catalog.first
     }
 
-    /// The newest engine of the same family, when it's newer than `engine` and not installed yet.
+    /// The newest engine of the same line, when it's newer than `engine` and not installed yet. Someone's own build, with a
+    /// name of its own, has none.
     func update(for engine: Engine) -> EngineCatalogItem? {
-        guard let latest = catalog.first(where: { $0.family == engine.family }), !isInstalled(latest.name),
-              // A family's newer build may already be there next to this one.
-              !installed.contains(where: { $0.family == engine.family && $0.name.localizedStandardCompare(engine.name) == .orderedDescending }),
+        let line = Self.line(of: engine.name)
+        guard let latest = catalog.first(where: { Self.line(of: $0.name) == line }), !isInstalled(latest.name),
+              // A newer build may already be there next to this one.
+              !installed.contains(where: { Self.line(of: $0.name) == line && $0.name.localizedStandardCompare(engine.name) == .orderedDescending }),
               latest.name.localizedStandardCompare(engine.name) == .orderedDescending else { return nil }
         return latest
+    }
+
+    /// An engine's name without its version and Wineskin's generation, such as "WineSikarugir" for "WS12WineSikarugir11.0_1".
+    static func line(of name: String) -> String {
+        name.replacingOccurrences(of: #"^WS\d+|-?\d[\d._-]*(rc\d+)?$"#, with: "", options: .regularExpression)
     }
 
     func install(_ item: EngineCatalogItem) async throws {

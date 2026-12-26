@@ -116,6 +116,19 @@ extension LibraryTests {
             #expect(engines.update(for: old) == nil && engines.update(for: new) == nil)
             engines.catalog.insert(item("WS12WineSikarugir12.0"), at: 0)
             #expect(engines.update(for: new)?.name == "WS12WineSikarugir12.0" && engines.update(for: old) == nil)
+            // Someone's own build isn't newer than everything published, and is left alone.
+            for tool in ["wine", "wineserver"] { try makeFile("WS12WineSikarugirOverlay11.0_1/wswine.bundle/bin/\(tool)", in: Paths.engines) }
+            engines.reload()
+            #expect(engines.update(for: new)?.name == "WS12WineSikarugir12.0")
+            #expect(engines.update(for: try #require(engines.engine(named: "WS12WineSikarugirOverlay11.0_1"))) == nil)
+            // The same family, but an older Wine under a name that sorts later.
+            for tool in ["wine", "wineserver"] { try makeFile("wine-stable-11.0/wswine.bundle/bin/\(tool)", in: Paths.engines) }
+            engines.reload()
+            engines.catalog.append(item("WS11Wine10.0_3"))
+            #expect(engines.update(for: try #require(engines.engine(named: "wine-stable-11.0"))) == nil)
+            for (name, line) in [("WS12WineSikarugir11.0_1", "WineSikarugir"), ("WS11WineCX32Bit21.2.0", "WineCX32Bit"), ("wine-staging-11.18", "wine-staging"), ("wine-devel-11.0-rc3", "wine-devel")] {
+                #expect(EngineManager.line(of: name) == line)
+            }
 
             let game = try fake.addGame("Mover"), other = try fake.addGame("Other")
             library.update(game.id) { $0.engineName = old.name }
