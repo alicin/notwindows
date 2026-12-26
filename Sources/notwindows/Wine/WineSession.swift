@@ -47,13 +47,23 @@ struct WineSession {
     /// Set when other games share the prefix, so registry settings go to this game's AppDefaults key.
     var scopesRegistryToApp = false
 
-    var environment: [String: String] {
+    /// What tools and installers run with.
+    var environment: [String: String] { environment(measuresFrames: false) }
+
+    /// What the game itself runs with.
+    var launchEnvironment: [String: String] { environment(measuresFrames: logsFrames) }
+
+    /// Whether the game's frame rate ends up in its log. The Steam client isn't a game to measure.
+    var logsFrames: Bool { game.isMeasured && !game.isSteamLauncher }
+
+    private func environment(measuresFrames: Bool) -> [String: String] {
         var env = WineEnvironment.make(
             engine: engine,
             runtime: runtime,
             prefix: game.prefixURL,
             settings: game.settings,
-            cacheDirectory: game.cacheDirectory
+            cacheDirectory: game.cacheDirectory,
+            measuresFrames: measuresFrames
         )
         if let x87Loader { env["ROSETTA_X87_PATH"] = x87Loader.path }
         if game.isSteamGame, let appID = game.steamAppID {
@@ -105,7 +115,7 @@ struct WineSession {
         try ProcessRunner.start(
             engine.loader,
             launchArguments(for: executable, arguments: arguments),
-            environment: environment,
+            environment: launchEnvironment,
             directory: directory,
             log: log,
             onExit: onExit

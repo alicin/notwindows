@@ -276,14 +276,7 @@ struct GameHeaderView: View {
 
     /// The renderer this game's own graphics API ends up on.
     private func renderer(_ engine: Engine?) -> String {
-        let settings = engine.map { WineEnvironment.renderers(for: game.settings, engine: $0) } ?? game.settings
-        switch report?.graphicsAPI {
-        case .d3d9, .d3d8: return settings.direct3D9Backend == .d9vk ? "D9VK" : "WineD3D"
-        case .directDraw: return settings.cncDDraw ? "cnc-ddraw" : "WineD3D"
-        case .openGL: return "OpenGL"
-        case .vulkan: return settings.vulkanDriver.shortTitle
-        default: return settings.direct3DBackend.shortTitle
-        }
+        (engine.map { WineEnvironment.renderers(for: game.settings, engine: $0) } ?? game.settings).renderer(for: report?.graphicsAPI)
     }
 
     private func chooseIcon() {

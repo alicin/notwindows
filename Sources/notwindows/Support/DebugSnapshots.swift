@@ -140,6 +140,8 @@ enum DebugSnapshots {
                     }
                 }
             }
+        case "measure":
+            if let game = library.games.first(where: { $0.name == argument }) { library.setMeasured(!game.isMeasured, for: game.id) }
         case "backup":
             if let game = library.games.first(where: { $0.name == argument }) { library.backUpSaves(game.id) }
         case "open":

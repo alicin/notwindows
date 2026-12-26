@@ -28,6 +28,11 @@ struct Game: Codable, Identifiable, Hashable {
     /// Identifies the Steam install script last run for the game, which only needs running again when it changes.
     var appliedInstallScript: String?
     var coverChoice = CoverChoice.automatic
+    /// Whether to follow the game's frame rate, temperatures, processor and memory use while it runs. Not one of its
+    /// settings, since it says nothing about how the game runs.
+    var isMeasured = false
+    /// What its last measured session used.
+    var lastPerformance: PerformanceRecord?
 
     /// Where the game's cover comes from.
     enum CoverChoice: String, Codable {
@@ -77,6 +82,8 @@ struct Game: Codable, Identifiable, Hashable {
         appliedInstallScript = try? c.decodeIfPresent(String.self, forKey: .appliedInstallScript)
         coverChoice = (try? c.decodeIfPresent(CoverChoice.self, forKey: .coverChoice)) ?? .automatic
         libraryStatus = (try? c.decodeIfPresent(LibraryStatus.self, forKey: .libraryStatus)) ?? .shown
+        isMeasured = (try? c.decodeIfPresent(Bool.self, forKey: .isMeasured)) ?? false
+        lastPerformance = try? c.decodeIfPresent(PerformanceRecord.self, forKey: .lastPerformance)
     }
 
     /// Whether the game runs the way it did in its last known good session.

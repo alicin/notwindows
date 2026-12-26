@@ -57,6 +57,10 @@ final class GameLibrary {
     @ObservationIgnored var activityTasks: [UUID: Task<Void, Never>] = [:]
     /// The sessions of running games.
     @ObservationIgnored var heartbeats: [UUID: SessionHeartbeat] = [:]
+    /// The figures of running games that are measured. See GameLibrary+Performance.
+    var performance: [UUID: LivePerformance] = [:]
+    @ObservationIgnored var measuring: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored var measuringInterval: TimeInterval = 2
     /// Prefixes being set up, by path.
     @ObservationIgnored var preparations: [String: Preparation] = [:]
     /// Games held back until Steam has signed in.
@@ -602,16 +606,18 @@ final class GameLibrary {
     }
 
     /// `setup` is what the game was launched with; without it, its current settings are taken.
-    func recordSession(_ session: PlaySession, setup: KnownGoodSetup? = nil, for id: UUID, announce: Bool = true) {
+    func recordSession(_ session: PlaySession, heartbeat: SessionHeartbeat? = nil, for id: UUID, announce: Bool = true) {
         let elapsed = session.duration
         if let game = game(id) { try? FileManager.default.removeItem(at: game.heartbeatURL) }
+        let performance = heartbeat?.performance.flatMap { $0.isWorthKeeping ? $0 : nil }
         update(id) { game in
             game.totalPlaytime += elapsed
             game.lastSession = session
+            if let performance { game.lastPerformance = performance }
             // A session that ended in an error doesn't replace a setup that worked. Some games always end that way, so
             // without one it still counts.
             if session.isLong, !session.endedInError || game.knownGood == nil {
-                game.knownGood = (setup ?? KnownGoodSetup(game: game)).proven(by: session)
+                game.knownGood = (heartbeat?.setup ?? KnownGoodSetup(game: game)).proven(by: session)
             }
         }
         refreshLinkHandlers()
@@ -620,6 +626,7 @@ final class GameLibrary {
             return
         }
         Task {
+            if heartbeat?.logsFrames == true, let log = game(id)?.lastLogURL { await Task.detached(priority: .utility) { FrameLog.clean(log) }.value }
             await diagnoseLastRun(id)
             guard announce, let game = game(id) else { return }
             let fixes = lastRunReports[id]?.suggestions.count ?? 0
@@ -628,7 +635,8 @@ final class GameLibrary {
                 show(Toast(symbol: "exclamationmark.triangle.fill", title: "\(game.name) quit after \(Int(elapsed.rounded())) s", detail: detail, tint: .orange), for: id)
             } else {
                 let played = elapsed < 60 ? "a quick session" : Format.playtime(elapsed)
-                show(Toast(symbol: "flag.checkered", title: "Finished \(game.name)", detail: "Played \(played) · \(Format.playtime(game.totalPlaytime)) total"), for: id)
+                let frames = performance.flatMap { $0.frameRate.seconds > 0 ? " · \(Int($0.frameRate.average.rounded())) fps on average" : nil } ?? ""
+                show(Toast(symbol: "flag.checkered", title: "Finished \(game.name)", detail: "Played \(played)\(frames) · \(Format.playtime(game.totalPlaytime)) total"), for: id)
             }
         }
     }

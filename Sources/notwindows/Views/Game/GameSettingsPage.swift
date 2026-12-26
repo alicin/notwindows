@@ -334,6 +334,8 @@ struct GameSettingsPage: View {
     @ViewBuilder
     private var performance: some View {
         let sync = launcher?.settings ?? game.settings
+        if !game.isSteamLauncher { PerformanceCard(gameID: gameID) }
+
         SettingsCard(title: "Synchronization", symbol: "arrow.triangle.2.circlepath", tint: .green,
                      subtitle: "How Wine coordinates the game's threads",
                      locked: launcher.map { "Follows \($0.name), since every process in a prefix must use the same mode." }) {
@@ -565,6 +567,19 @@ extension ExecutableReport {
         if imports.contains("vulkan-1.dll") { return .vulkan }
         if imports.contains("opengl32.dll") { return .openGL }
         return nil
+    }
+}
+
+extension GameSettings {
+    /// What draws a game that uses `api`.
+    func renderer(for api: GraphicsAPI?) -> String {
+        switch api {
+        case .d3d9, .d3d8: direct3D9Backend == .d9vk ? "D9VK" : "WineD3D"
+        case .directDraw: cncDDraw ? "cnc-ddraw" : "WineD3D"
+        case .openGL: "OpenGL"
+        case .vulkan: vulkanDriver.shortTitle
+        default: direct3DBackend.shortTitle
+        }
     }
 }
 

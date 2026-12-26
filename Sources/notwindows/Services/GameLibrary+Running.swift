@@ -26,10 +26,14 @@ struct SessionHeartbeat: Codable {
     var awakeLastSeen: TimeInterval?
     /// The settings the game was launched with.
     var setup: KnownGoodSetup?
+    /// Whether it was launched with its frame rate in the log.
+    var logsFrames: Bool?
+    /// What was measured so far.
+    var performance: PerformanceRecord?
 
-    static func starting(at start: Date, setup: KnownGoodSetup?) -> SessionHeartbeat {
+    static func starting(at start: Date, setup: KnownGoodSetup?, logsFrames: Bool = false) -> SessionHeartbeat {
         let awake = ProcessInfo.processInfo.systemUptime
-        return SessionHeartbeat(start: start, lastSeen: start, awakeAtStart: awake, awakeLastSeen: awake, setup: setup)
+        return SessionHeartbeat(start: start, lastSeen: start, awakeAtStart: awake, awakeLastSeen: awake, setup: setup, logsFrames: logsFrames)
     }
 
     mutating func beat() {
@@ -251,7 +255,7 @@ extension GameLibrary {
                     self.finishRun(run, status: status)
                 }
             }
-            markRunning(run, .starting(at: started, setup: setup))
+            markRunning(run, .starting(at: started, setup: setup, logsFrames: session.logsFrames))
             update(id) { $0.lastPlayedAt = started }
             show(Toast(symbol: "play.fill", title: "Launching \(game.name)", detail: game.settings.direct3DBackend.title), for: id)
             return true
@@ -266,6 +270,7 @@ extension GameLibrary {
         heartbeats[run.gameID] = heartbeat
         states[run.gameID] = .running(since: heartbeat.start)
         saveHeartbeat(run.gameID)
+        startMeasuring(run)
         activityTasks[run.gameID] = Task { [weak self] in
             while true {
                 try? await Task.sleep(for: .seconds(30))
@@ -276,7 +281,7 @@ extension GameLibrary {
     }
 
     /// Whether other programs can keep the prefix's Wine server alive, so it can't tell when this game is done.
-    private func sharesServer(_ game: Game) -> Bool { game.isSteamGame || !prefixMates(of: game).isEmpty }
+    func sharesServer(_ game: Game) -> Bool { game.isSteamGame || !prefixMates(of: game).isEmpty }
 
     private func waitForGameToExit(_ id: UUID, session: WineSession) async {
         if let game = game(id), sharesServer(game) {
@@ -290,9 +295,10 @@ extension GameLibrary {
         guard isCurrent(run), state(of: run.gameID).isRunning, var heartbeat = heartbeats.removeValue(forKey: run.gameID) else { return }
         heartbeat.beat()
         activityTasks[run.gameID]?.cancel()
+        stopMeasuring(run.gameID)
         end(run)
         recordSession(PlaySession(start: heartbeat.start, duration: heartbeat.played, exitCode: status,
-                                  wasStopped: stopRequests.remove(run.gameID) != nil), setup: heartbeat.setup, for: run.gameID)
+                                  wasStopped: stopRequests.remove(run.gameID) != nil), heartbeat: heartbeat, for: run.gameID)
     }
 
     // MARK: Stopping
@@ -404,7 +410,7 @@ extension GameLibrary {
             } else {
                 // How it ended is unknown, and so is anything after the last time it was seen.
                 recordSession(PlaySession(start: heartbeat.start, duration: heartbeat.played, exitCode: nil),
-                              setup: heartbeat.setup, for: game.id, announce: false)
+                              heartbeat: heartbeat, for: game.id, announce: false)
             }
         }
     }
@@ -591,7 +597,7 @@ extension GameLibrary {
     }
 
     private func writeLogHeader(_ session: WineSession, to log: URL) {
-        let env = session.environment
+        let env = session.launchEnvironment
         let keys = env.keys.sorted().filter { !["HOME", "USER", "LOGNAME", "TMPDIR", "SHELL", "SSH_AUTH_SOCK", "__CF_USER_TEXT_ENCODING"].contains($0) }
         var header = "notwindows launch \(ISO8601DateFormatter().string(from: Date()))\n"
         header += "Game: \(session.game.name)\nEngine: \(session.engine.name)\nRuntime: \(session.runtime.name)\n"

@@ -10,6 +10,7 @@ enum WineEnvironment {
         settings: GameSettings,
         cacheDirectory: URL? = nil,
         extraDLLOverrides: [String] = [],
+        measuresFrames: Bool = false,
         base: [String: String] = ProcessInfo.processInfo.environment
     ) -> [String: String] {
         var env: [String: String] = [:]
@@ -52,6 +53,18 @@ enum WineEnvironment {
         env["SDL_JOYSTICK_MFI"] = settings.disableMFiControllers ? "0" : "1"
 
         env["MTL_HUD_ENABLED"] = settings.metalHUD ? "1" : "0"
+        if measuresFrames {
+            // FrameLog reads what these write to the game's log.
+            env["WINEDEBUG"] = settings.logLevel.winedebug + ",trace+fps"
+            env["MTL_HUD_ENABLED"] = "1"
+            env["MTL_HUD_LOG_ENABLED"] = "1"
+            if !settings.metalHUD {
+                env["MTL_HUD_HIDDEN"] = "1"
+                // Clear as glass, should a version of macOS not know how to hide it.
+                env["MTL_HUD_OPACITY"] = "0"
+                env["MTL_HUD_DISABLE_MENU_BAR"] = "1"
+            }
+        }
         env["MVK_CONFIG_FAST_MATH_ENABLED"] = settings.moltenVKFastMath ? "1" : "0"
         env["MVK_CONFIG_RESUME_LOST_DEVICE"] = "1"
 
@@ -91,6 +104,7 @@ enum WineEnvironment {
         }
         if settings.frameLimit > 0 {
             if renderers.direct3DBackend == .dxmt { env["DXMT_CONFIG"] = "d3d11.preferredMaxFrameRate=\(settings.frameLimit)" }
+            if renderers.direct3DBackend == .d3dmetal { env["D3DM_MAX_FPS"] = String(settings.frameLimit) }
             if renderers.direct3DBackend == .dxvk || renderers.direct3D9Backend == .d9vk {
                 // DXVK 3.x replaced the variable that 1.10 and 2.3 read with settings.
                 env["DXVK_FRAME_RATE"] = String(settings.frameLimit)
@@ -104,7 +118,6 @@ enum WineEnvironment {
         // winerosetta sits next to the game as a native d3d9.dll.
         if settings.wineRosetta { overrides.append("d3d9=n,b") }
         if settings.skipMono { overrides.append("mscoree=") }
-            if renderers.direct3DBackend == .d3dmetal { env["D3DM_MAX_FPS"] = String(settings.frameLimit) }
         if settings.skipGecko { overrides.append("mshtml=") }
         overrides += settings.dllOverrides
             .filter { !$0.name.trimmingCharacters(in: .whitespaces).isEmpty }
