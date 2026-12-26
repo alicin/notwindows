@@ -366,7 +366,7 @@ struct GameSettingsPage: View {
         }
 
         ControllersCard(useMFi: Binding(get: { !game.settings.disableMFiControllers },
-                                        set: { value in library.update(gameID) { $0.settings.disableMFiControllers = !value } }))
+                                        set: { value in library.edit(gameID) { $0.settings.disableMFiControllers = !value } }))
     }
 
     private func keyMapping(from: KeyCap, to: KeyCap, on: Bool) -> some View {
@@ -572,6 +572,7 @@ extension GameLibrary {
 private struct ExecutablePickerCard: View {
     @Environment(GameLibrary.self) private var library
     let gameID: UUID
+    @State private var icons: [URL: NSImage] = [:]
 
     var body: some View {
         let candidates = library.candidates[gameID]
@@ -592,7 +593,7 @@ private struct ExecutablePickerCard: View {
                         library.chooseExecutable(candidate.url, for: gameID)
                     } label: {
                         HStack(spacing: 10) {
-                            GameIconView(icon: PEIconExtractor.image(fromExecutableAt: candidate.url), size: 28)
+                            GameIconView(icon: icons[candidate.url], size: 28)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(candidate.url.lastPathComponent).foregroundStyle(.primary)
                                 Text(relativePath(candidate.url)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
@@ -611,6 +612,13 @@ private struct ExecutablePickerCard: View {
                 SettingRow(title: "This game doesn't have an executable yet.") {
                     Button("Scan Prefix") { library.scanForExecutables(gameID) }
                 }
+            }
+        }
+        .task(id: candidates?.map(\.url)) {
+            for url in candidates?.map(\.url) ?? [] where icons[url] == nil {
+                let data = await Task.detached(priority: .utility) { PEIconExtractor.icoData(fromExecutableAt: url) }.value
+                if Task.isCancelled { return }
+                icons[url] = data.flatMap { NSImage(data: $0) }
             }
         }
     }

@@ -189,7 +189,7 @@ private struct InstalledEngineRow: View {
                 Divider()
                 Button("Move to Trash…", systemImage: "trash", role: .destructive) {
                     guard confirmRemoval() else { return }
-                    do { try engines.remove(engine) } catch { library.report("Couldn't remove engine", error) }
+                    Task { do { try await engines.remove(engine) } catch { library.report("Couldn't remove engine", error) } }
                 }
                 .disabled(users > 0)
             } label: {

@@ -179,6 +179,7 @@ extension GameLibrary {
 
     func startLaunch(_ id: UUID, message: String = "Starting…", extraArguments: String = "") {
         guard let run = begin(id, message) else { return }
+        flushEdits()
         activityTasks[id] = Task {
             if await !launch(run, extraArguments: extraArguments) { end(run) }
         }

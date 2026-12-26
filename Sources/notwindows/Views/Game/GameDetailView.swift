@@ -390,11 +390,11 @@ struct GameTabBar: View {
 }
 
 extension GameLibrary {
-    /// Two-way binding into a stored game; writes persist immediately.
+    /// Two-way binding into a stored game; writes reach the disk after a short pause.
     func binding<Value>(_ id: UUID, _ keyPath: WritableKeyPath<Game, Value>, default fallback: Value) -> Binding<Value> {
         Binding(
             get: { self.game(id)?[keyPath: keyPath] ?? fallback },
-            set: { newValue in self.update(id) { $0[keyPath: keyPath] = newValue } }
+            set: { newValue in self.edit(id) { $0[keyPath: keyPath] = newValue } }
         )
     }
 

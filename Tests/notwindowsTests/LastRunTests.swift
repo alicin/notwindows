@@ -122,3 +122,26 @@ struct LastRunLibraryTests {
     }
 }
 }
+
+struct FileReadingTests {
+    @Test func readsOnlyTheEndOfALog() throws {
+        let log = try makeFile("a.log", in: temporaryFolder(), contents: Data("first line\nsecond line\nthird\n".utf8))
+        #expect(LogDiagnostics.readTail(log, limit: 1000) == "first line\nsecond line\nthird\n")
+        // The cut-off line is left out.
+        #expect(LogDiagnostics.readTail(log, limit: 12) == "third\n")
+        #expect(LogDiagnostics.readTail(log.appendingPathExtension("none"), limit: 12) == nil)
+    }
+
+    @Test func rereadsAFileOnlyWhenItChanges() throws {
+        let folder = try temporaryFolder()
+        let file = try makeFile("a.txt", in: folder, contents: Data("one".utf8))
+        let cache = FileCache<String>()
+        var reads = 0
+        func value() -> String { cache.value(of: file) { reads += 1; return (try? String(contentsOf: $0, encoding: .utf8)) ?? "" } }
+        #expect(value() == "one" && value() == "one" && reads == 1)
+        try makeFile("a.txt", in: folder, contents: Data("three".utf8))
+        #expect(value() == "three" && reads == 2)
+        try FileManager.default.removeItem(at: file)
+        #expect(value() == "" && value() == "" && reads == 3)
+    }
+}

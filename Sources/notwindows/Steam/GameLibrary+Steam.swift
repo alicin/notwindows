@@ -13,14 +13,18 @@ extension GameLibrary {
     func syncSteamLibrary(_ launcherID: UUID, announce: Bool = true) {
         guard let launcher = game(launcherID), launcher.isSteamLauncher else { return }
         let prefix = launcher.prefixURL
+        let current = Dictionary(steamGames(of: launcherID).compactMap { game in game.steamAppID.map { ($0, game) } }) { first, _ in first }
         Task.detached(priority: .utility) {
             // Without Steam's folder, as on a drive that isn't connected, there's nothing to conclude.
             guard SteamLibraryScanner.steamRoot(in: prefix) != nil else { return }
             let known = SteamLibraryScanner.knownAppIDs(in: prefix)
             let apps = SteamLibraryScanner.installedApps(in: prefix)
-            let appInfo = SteamAppInfo.file(inPrefix: prefix).map { SteamAppInfo.apps(Set(apps.map(\.appID)), in: $0) } ?? [:]
+            // Looking for an executable means searching the game's folder, so only for games that have none.
+            let ready = Set(apps.map(\.appID)).filter { current[$0]?.executableURL?.exists == true }
+            let wanted = Set(apps.map(\.appID)).subtracting(ready)
+            let appInfo = wanted.isEmpty ? [:] : SteamAppInfo.file(inPrefix: prefix).map { SteamAppInfo.apps(wanted, in: $0) } ?? [:]
             let executables = apps.map { app in
-                (app, SteamLibraryScanner.officialExecutable(of: app, appInfo: appInfo[app.appID])
+                ready.contains(app.appID) ? (app, current[app.appID]?.executableURL) : (app, SteamLibraryScanner.officialExecutable(of: app, appInfo: appInfo[app.appID])
                     ?? SteamLibraryScanner.mainExecutable(in: app.installDirectory, name: app.name))
             }
             await MainActor.run { self.applySteamScan(executables, knownAppIDs: known, launcherID: launcherID, announce: announce) }
@@ -65,7 +69,11 @@ extension GameLibrary {
             guard let appID = game.steamAppID else { continue }
             if knownAppIDs.contains(appID) {
                 guard game.libraryStatus == .uninstalled else { continue }
-                update(game.id) { $0.libraryStatus = .shown }
+                update(game.id) {
+                    $0.libraryStatus = .shown
+                    // Installed again, so its first-time setup is due again.
+                    $0.appliedInstallScript = nil
+                }
                 returned.append(game)
             } else if game.libraryStatus == .shown, !state(of: game.id).isBusy {
                 update(game.id) { $0.libraryStatus = .uninstalled }
@@ -96,15 +104,64 @@ extension GameLibrary {
         }
     }
 
-    /// Picks up games installed or removed in Steam while notwindows is open.
-    func startSteamLibraryWatcher() {
-        Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(20))
-                guard let self else { return }
-                self.syncAllSteamLibraries()
-                self.refreshLinkHandlers()
+    // MARK: Watching for changes
+
+    /// Picks up games installed or removed in Steam, and links programs register, while notwindows is open.
+    func startWatching() {
+        updateFolderWatchers()
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.checkForChanges() }
             }
+        }
+        // Not every drive reports changes, network ones for example, so coming back to notwindows looks too.
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkForChanges() }
+        }
+    }
+
+    private func checkForChanges() {
+        syncAllSteamLibraries()
+        refreshLinkHandlers()
+        updateFolderWatchers()
+    }
+
+    /// Watches the folders the library's games and Steam's drives are in now. Steam keeps a manifest per game in its
+    /// steamapps folders, and Wine replaces the registry files in the prefix folder when they change.
+    func updateFolderWatchers() {
+        let prefixes = Dictionary(grouping: games.filter { !$0.isSteamGame }) { Self.key($0.prefixURL) }.compactMapValues { $0.first?.prefixURL }
+        let launchers = games.filter(\.isSteamLauncher).map { (id: $0.id, prefix: $0.prefixURL) }
+        watcherUpdate?.cancel()
+        watcherUpdate = Task {
+            // Saves come in bursts.
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled else { return }
+            let libraries = await Task.detached(priority: .utility) {
+                launchers.flatMap { launcher in
+                    (SteamLibraryScanner.steamRoot(in: launcher.prefix).map { SteamLibraryScanner.libraryFolders(steamRoot: $0, prefix: launcher.prefix) } ?? [])
+                        .filter(\.isDirectoryURL).map { (folder: $0, launcher: launcher.id) }
+                }
+            }.value
+            guard !Task.isCancelled else { return }
+            var wanted = Set<String>()
+            @MainActor func watch(_ folder: URL, ignoring: [String], onChange: @escaping @MainActor (GameLibrary) -> Void) {
+                let path = folder.path
+                guard wanted.insert(path).inserted, folderWatchers[path] == nil else { return }
+                folderWatchers[path] = FolderWatcher(folder, ignoring: ignoring) { [weak library = self] in
+                    MainActor.assumeIsolated { if let library { onChange(library) } }
+                }
+            }
+            for prefix in prefixes.values where prefix.exists {
+                watch(prefix, ignoring: ["drive_c", "dosdevices"]) { $0.refreshLinkHandlers() }
+            }
+            for (folder, launcher) in libraries {
+                watch(folder, ignoring: ["common", "downloading", "shadercache", "temp", "workshop"]) {
+                    $0.syncSteamLibrary(launcher)
+                    $0.updateFolderWatchers()
+                }
+            }
+            for path in folderWatchers.keys where !wanted.contains(path) { folderWatchers[path] = nil }
         }
     }
 
@@ -207,10 +264,18 @@ extension GameLibrary {
               let windowsFolder = SteamLibraryScanner.windowsPath(of: folder, prefix: game.prefixURL) else { return }
         let script = SteamInstallScript(text, installDirectory: folder, windowsInstallDirectory: windowsFolder,
                                         wow64: game.isPrefix32Bit != true)
+        let fingerprint = script.fingerprint(prefix: game.prefixURL)
+        guard fingerprint == nil || self.game(game.id)?.appliedInstallScript != fingerprint else { return }
         let log = game.logsDirectory.appendingPathComponent("installscript.log")
         try? FileManager.default.createDirectory(at: game.logsDirectory, withIntermediateDirectories: true)
+        var succeeded = true
         if !script.registryDocument.isEmpty {
-            do { try await session.importRegistry(script.registryDocument, log: log) } catch { report("Couldn't apply \(game.name)'s Steam setup", error) }
+            do {
+                try await session.importRegistry(script.registryDocument, log: log)
+            } catch {
+                succeeded = false
+                report("Couldn't apply \(game.name)'s Steam setup", error)
+            }
         }
         for process in script.processes {
             guard isCurrent(run) else { return }
@@ -220,8 +285,9 @@ extension GameLibrary {
                 _ = try? await session.run(executable: URL(fileURLWithPath: command.executable), arguments: command.arguments, log: log)
             }
             guard isCurrent(run) else { return }
-            try? await session.importRegistry(SteamInstallScript.doneDocument(for: process), log: log)
+            do { try await session.importRegistry(SteamInstallScript.doneDocument(for: process), log: log) } catch { succeeded = false }
         }
+        if succeeded { update(game.id) { $0.appliedInstallScript = fingerprint } }
     }
 
     func writeSteamAppIDFile(for game: Game) {

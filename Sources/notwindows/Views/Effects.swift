@@ -22,19 +22,24 @@ struct IconPalette: Equatable {
     }
 }
 
+private enum ImageContext {
+    // Making one takes longer than using it, and they're safe to share between threads.
+    static let raw = CIContext(options: [.workingColorSpace: NSNull()])
+    static let standard = CIContext()
+}
+
 extension NSImage {
     /// Two tones sampled from the top and bottom halves of the icon, tuned to work as a backdrop.
     func palette() -> IconPalette? {
         guard let cg = cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
         let image = CIImage(cgImage: cg)
-        let context = CIContext(options: [.workingColorSpace: NSNull()])
         let extent = image.extent
 
         func average(_ rect: CGRect) -> NSColor? {
             guard let filter = CIFilter(name: "CIAreaAverage", parameters: [kCIInputImageKey: image, kCIInputExtentKey: CIVector(cgRect: rect)]),
                   let output = filter.outputImage else { return nil }
             var pixel = [UInt8](repeating: 0, count: 4)
-            context.render(output, toBitmap: &pixel, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8, colorSpace: nil)
+            ImageContext.raw.render(output, toBitmap: &pixel, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8, colorSpace: nil)
             let alpha = max(CGFloat(pixel[3]) / 255, 0.01)
             return NSColor(srgbRed: min(CGFloat(pixel[0]) / 255 / alpha, 1), green: min(CGFloat(pixel[1]) / 255 / alpha, 1),
                            blue: min(CGFloat(pixel[2]) / 255 / alpha, 1), alpha: 1)
@@ -75,8 +80,7 @@ extension NSImage {
             .applyingGaussianBlur(sigma: side * 0.11)
             .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.6, kCIInputContrastKey: 1.05])
             .cropped(to: crop)
-        let context = CIContext()
-        guard let output = context.createCGImage(blurred, from: crop) else { return nil }
+        guard let output = ImageContext.standard.createCGImage(blurred, from: crop) else { return nil }
         return NSImage(cgImage: output, size: NSSize(width: side, height: side))
     }
 }

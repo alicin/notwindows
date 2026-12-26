@@ -37,12 +37,24 @@ extension GameLibrary {
 
     /// Finds URL schemes registered inside game prefixes and makes macOS send them to notwindows.
     func refreshLinkHandlers() {
+        // One at a time, since they write the same helper apps. One more waiting covers any number of requests.
+        guard !linkRefreshIsQueued else { return }
+        linkRefreshIsQueued = true
+        let previous = linkRefresh
+        linkRefresh = Task {
+            await previous?.value
+            linkRefreshIsQueued = false
+            await scanLinks()
+        }
+    }
+
+    private func scanLinks() async {
         var prefixes: [String: [UUID]] = [:]
         for game in games where game.isPrefixInitialized {
             prefixes[game.prefixURL.standardizedFileURL.path, default: []].append(game.id)
         }
         let cache = linkScanCache
-        Task.detached(priority: .utility) {
+        let result = await Task.detached(priority: .utility) {
             var scanned: [String: (stamp: Date, protocols: [RegisteredProtocol])] = [:]
             for path in prefixes.keys {
                 let prefix = URL(fileURLWithPath: path, isDirectory: true)
@@ -55,12 +67,12 @@ extension GameLibrary {
                     scanned[path] = (stamp, ProtocolRegistry.protocols(inPrefix: prefix))
                 }
             }
-            let result = scanned
-            await MainActor.run { self.applyLinkScan(result, prefixes: prefixes) }
-        }
+            return scanned
+        }.value
+        await applyLinkScan(result, prefixes: prefixes)
     }
 
-    private func applyLinkScan(_ scanned: [String: (stamp: Date, protocols: [RegisteredProtocol])], prefixes: [String: [UUID]]) {
+    private func applyLinkScan(_ scanned: [String: (stamp: Date, protocols: [RegisteredProtocol])], prefixes: [String: [UUID]]) async {
         linkScanCache = scanned
         var byScheme: [String: (proto: RegisteredProtocol, games: [UUID])] = [:]
         for (path, entry) in scanned {
@@ -79,8 +91,11 @@ extension GameLibrary {
             } else if let other = otherHandler(for: scheme), !takeOverLinkSchemes.contains(scheme) {
                 handler.status = .handledByOtherApp(other)
             } else {
+                let name = owner ?? entry.proto.programName ?? scheme
                 do {
-                    try installLinkHelper(scheme: scheme, displayName: owner ?? entry.proto.programName ?? scheme)
+                    // Copying and signing a helper takes a moment.
+                    try await Task.detached(priority: .utility) { try Self.installLinkHelper(scheme: scheme, displayName: name) }.value
+                    makeDefault(Self.helperURL(for: scheme), for: scheme)
                 } catch {
                     handler.status = .failed(error.localizedDescription)
                 }
@@ -100,11 +115,11 @@ extension GameLibrary {
 
     // MARK: Helper apps
 
-    private func helperURL(for scheme: String) -> URL {
+    nonisolated private static func helperURL(for scheme: String) -> URL {
         Paths.linkHandlers.appendingPathComponent("\(scheme).app", isDirectory: true)
     }
 
-    private func installLinkHelper(scheme: String, displayName: String) throws {
+    nonisolated private static func installLinkHelper(scheme: String, displayName: String) throws {
         guard let binary = Bundle.main.url(forAuxiliaryExecutable: "notwindows-link-helper") else {
             throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "The link helper is missing from the app bundle."])
         }
@@ -145,13 +160,21 @@ extension GameLibrary {
             sign.waitUntilExit()
             LSRegisterURL(app as CFURL, true)
         }
+    }
 
+    private func makeDefault(_ app: URL, for scheme: String) {
         if let probe = URL(string: "\(scheme)://"), NSWorkspace.shared.urlForApplication(toOpen: probe)?.standardizedFileURL != app.standardizedFileURL {
             NSWorkspace.shared.setDefaultApplication(at: app, toOpenURLsWithScheme: scheme) { _ in }
         }
     }
 
     private func removeStaleLinkHelpers(keeping schemes: Set<String>) {
+        // Turned off while the scan was running.
+        linkHandlers = linkHandlers.map { handler in
+            var handler = handler
+            if disabledLinkSchemes.contains(handler.scheme) { handler.status = .disabled }
+            return handler
+        }
         let helpers = (try? FileManager.default.contentsOfDirectory(at: Paths.linkHandlers, includingPropertiesForKeys: nil)) ?? []
         for helper in helpers where helper.pathExtension == "app" {
             let scheme = helper.deletingPathExtension().lastPathComponent

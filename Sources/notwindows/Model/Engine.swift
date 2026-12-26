@@ -58,10 +58,13 @@ struct Engine: Identifiable, Hashable {
     }
 
     var version: String {
-        let raw = (try? String(contentsOf: bundle.appendingPathComponent("version"), encoding: .utf8)) ?? ""
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? name : trimmed
+        let version = Self.versions.value(of: bundle.appendingPathComponent("version")) {
+            ((try? String(contentsOf: $0, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return version.isEmpty ? name : version
     }
+
+    private static let versions = FileCache<String>()
 
     var displayName: String { Engine.displayName(for: name) }
 

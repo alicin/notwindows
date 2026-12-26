@@ -25,6 +25,8 @@ struct Game: Codable, Identifiable, Hashable {
     var lastSession: PlaySession?
     var knownGood: KnownGoodSetup?
     var libraryStatus = LibraryStatus.shown
+    /// Identifies the Steam install script last run for the game, which only needs running again when it changes.
+    var appliedInstallScript: String?
 
     /// Whether the library lists the game. Its settings and playtime are kept either way.
     enum LibraryStatus: String, Codable {
@@ -62,6 +64,7 @@ struct Game: Codable, Identifiable, Hashable {
         installDirectory = try c.decodeIfPresent(String.self, forKey: .installDirectory)
         lastSession = try? c.decodeIfPresent(PlaySession.self, forKey: .lastSession)
         knownGood = try? c.decodeIfPresent(KnownGoodSetup.self, forKey: .knownGood)
+        appliedInstallScript = try? c.decodeIfPresent(String.self, forKey: .appliedInstallScript)
         libraryStatus = (try? c.decodeIfPresent(LibraryStatus.self, forKey: .libraryStatus)) ?? .shown
     }
 
@@ -88,13 +91,18 @@ struct Game: Codable, Identifiable, Hashable {
 
     /// Whether the existing prefix is 32-bit, read from the `#arch=` line Wine writes at the top of system.reg.
     var isPrefix32Bit: Bool? {
-        guard let handle = try? FileHandle(forReadingFrom: prefixURL.appendingPathComponent("system.reg")) else { return nil }
-        defer { try? handle.close() }
-        let head = String(decoding: (try? handle.read(upToCount: 512)) ?? Data(), as: UTF8.self)
-        if head.contains("#arch=win32") { return true }
-        if head.contains("#arch=win64") { return false }
-        return nil
+        Self.architectures.value(of: prefixURL.appendingPathComponent("system.reg")) { file in
+            guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+            defer { try? handle.close() }
+            let head = String(decoding: (try? handle.read(upToCount: 512)) ?? Data(), as: UTF8.self)
+            if head.contains("#arch=win32") { return true }
+            if head.contains("#arch=win64") { return false }
+            return nil
+        }
     }
+
+    private static let architectures = FileCache<Bool?>()
+
     var executableURL: URL? { executablePath.isEmpty ? nil : URL(fileURLWithPath: executablePath) }
 
     /// Steam's install folder for the game, or else the executable's folder.

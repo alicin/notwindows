@@ -89,6 +89,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationWillTerminate(_ notification: Notification) { library?.flushEdits() }
+
     func application(_ application: NSApplication, open urls: [URL]) {
         if let openFiles { openFiles(urls) } else { pending += urls }
     }

@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 @testable import notwindows
 
@@ -267,6 +267,95 @@ extension LibraryTests {
             try RuntimeManager.installWinetricks("w_metadata old")
             #expect(throws: URLError.self) { try RuntimeManager.installWinetricks("<html>Not found</html>") }
             #expect(try String(contentsOf: Paths.tools.appendingPathComponent("winetricks"), encoding: .utf8) == "w_metadata old")
+        }
+
+        // MARK: Staying quick
+
+        private func onDisk(_ game: Game) throws -> String {
+            let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: game.manifestURL)) as? [String: Any]
+            return saved?["arguments"] as? String ?? ""
+        }
+
+        @Test func typingSavesOnceItPauses() async throws {
+            let game = try fake.addGame("Typed")
+            for text in ["-w", "-wi", "-win"] { library.binding(game.id, \.arguments, default: "").wrappedValue = text }
+            #expect(library.game(game.id)?.arguments == "-win")
+            #expect(try onDisk(game) == "")
+            #expect(await fake.wait { (try? onDisk(game)) == "-win" })
+            library.binding(game.id, \.arguments, default: "").wrappedValue = "-full"
+            library.flushEdits()
+            #expect(try onDisk(game) == "-full")
+        }
+
+        @Test func anEditDoesntBringBackARemovedGame() async throws {
+            let game = try fake.addGame("Gone")
+            library.edit(game.id) { $0.arguments = "-late" }
+            try #require(library.remove(game))
+            try await Task.sleep(for: .milliseconds(600))
+            #expect(!game.directory.exists)
+        }
+
+        @Test func artworkIsKeptAndRemadeWithTheIcon() async throws {
+            let game = try fake.addGame("Art")
+            func icon(_ color: NSColor) -> NSImage {
+                NSImage(size: NSSize(width: 64, height: 64), flipped: false) { color.setFill(); $0.fill(); return true }
+            }
+            library.setIcon(icon(.red), for: game.id)
+            #expect(await fake.wait { library.palettes[game.id] != nil && game.artworkCacheURL.exists })
+            let red = library.palettes[game.id]
+            let kept = try Data(contentsOf: game.artworkCacheURL)
+
+            let again = GameLibrary(engines: library.engines, runtime: library.runtime)
+            await again.artworkTask?.value
+            #expect(again.icons[game.id] != nil && again.backdrops[game.id] != nil && again.palettes[game.id] != nil)
+            #expect(try Data(contentsOf: game.artworkCacheURL) == kept)
+
+            library.setIcon(icon(.blue), for: game.id)
+            #expect(await fake.wait { library.palettes[game.id] != red })
+            #expect(await fake.wait { (try? Data(contentsOf: game.artworkCacheURL)) != kept })
+        }
+
+        @Test func noticesGamesSteamInstallsAndRemoves() async throws {
+            let (steam, _) = try fake.addSteam()
+            let steamapps = steam.driveC.appendingPathComponent("Program Files (x86)/Steam/steamapps")
+            #expect(await fake.wait { library.folderWatchers.count >= 2 })
+            try makeFile("common/kart/kart.exe", in: steamapps)
+            let manifest = try makeFile("appmanifest_9.acf", in: steamapps, contents: Data(#"""
+            "AppState" { "appid" "9" "name" "Kart" "StateFlags" "4" "installdir" "kart" }
+            """#.utf8))
+            #expect(await fake.wait(15) { library.shownGames.contains { $0.steamAppID == 9 } })
+            try FileManager.default.removeItem(at: manifest)
+            #expect(await fake.wait(15) { !library.shownGames.contains { $0.steamAppID == 9 } })
+        }
+
+        @Test func steamsFirstTimeSetupRunsOnceUntilItChanges() async throws {
+            let (steam, game) = try fake.addSteam()
+            let folder = try #require(game.executableURL?.deletingLastPathComponent())
+            func write(_ value: String) throws {
+                try makeFile("installscript.vdf", in: folder, contents: Data(#"""
+                "installscript" { "registry" { "HKEY_LOCAL_MACHINE\\Software\\Racer" { "string" { "path" "\#(value)" } } } }
+                """#.utf8))
+            }
+            func imports() -> Int { fake.calls(steam).filter { $0.hasPrefix("regedit") }.count }
+            library.play(steam.id)
+            #expect(await fake.wait { isRunning(steam) })
+            try fake.logOn(steam)
+            func launch() async {
+                library.play(game.id)
+                #expect(await fake.wait { isRunning(game) })
+                // The fake Steam and game share one marker, so end only the game's own record of the run.
+                if let run = library.activities[game.id] { library.end(run) }
+            }
+            try write("one")
+            await launch()
+            let first = imports()
+            await launch()
+            #expect(imports() == first)
+            try write("two")
+            await launch()
+            #expect(imports() == first + 1)
+            library.stop(steam.id, force: true)
+            #expect(await fake.wait(12) { isIdle(steam) })
         }
 
         // MARK: Shared prefixes

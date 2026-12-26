@@ -95,12 +95,15 @@ enum WinetricksCatalog {
 
     /// Verbs winetricks has recorded as installed in a prefix, oldest first.
     static func installedVerbs(in prefix: URL) -> [String] {
-        let log = LogDiagnostics.readLog(prefix.appendingPathComponent("winetricks.log")) ?? ""
-        var seen = Set<String>()
-        return log.split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && !$0.hasPrefix("w_workaround") && seen.insert($0).inserted }
+        installed.value(of: prefix.appendingPathComponent("winetricks.log")) { file in
+            var seen = Set<String>()
+            return (LogDiagnostics.readLog(file) ?? "").split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty && !$0.hasPrefix("w_workaround") && seen.insert($0).inserted }
+        }
     }
+
+    private static let installed = FileCache<[String]>()
 
     static var cacheDirectory: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache/winetricks", isDirectory: true)

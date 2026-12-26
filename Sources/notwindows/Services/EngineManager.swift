@@ -150,12 +150,19 @@ final class EngineManager {
         try await installArchive(archive, name: name)
     }
 
-    func remove(_ engine: Engine) throws {
-        try FileManager.default.trashItem(at: engine.directory, resultingItemURL: nil)
+    func remove(_ engine: Engine) async throws {
+        let directory = engine.directory
+        try await Task.detached { try FileManager.default.trashItem(at: directory, resultingItemURL: nil) }.value
         reload()
     }
 
     private func installArchive(_ archive: URL, name: String) async throws {
+        try await Self.unpack(archive, name: name)
+        reload()
+    }
+
+    /// Engines have thousands of files, so finding, moving and deleting them stays off the main thread.
+    nonisolated private static func unpack(_ archive: URL, name: String) async throws {
         let staging = Paths.engines.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: staging) }
         try await Downloader.extract(archive, into: staging)
@@ -171,7 +178,6 @@ final class EngineManager {
         try? FileManager.default.removeItem(at: destination)
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         try FileManager.default.moveItem(at: bundle, to: destination.appendingPathComponent("wswine.bundle"))
-        reload()
     }
 
     static func engineName(forArchive url: URL) -> String {

@@ -61,6 +61,14 @@ final class GameLibrary {
     @ObservationIgnored var steamSignInTimeout: TimeInterval = 90
     /// How long a game gets to close by itself before Stop kills it.
     @ObservationIgnored var closeGracePeriod: TimeInterval = 5
+    @ObservationIgnored private var pendingWrites: [UUID: Task<Void, Never>] = [:]
+    /// Reads the artwork after the library loads.
+    @ObservationIgnored private(set) var artworkTask: Task<Void, Never>?
+    /// Watches the folders that tell when Steam's games or a prefix's registry change, by path.
+    @ObservationIgnored var folderWatchers: [String: FolderWatcher] = [:]
+    @ObservationIgnored var watcherUpdate: Task<Void, Never>?
+    @ObservationIgnored var linkRefresh: Task<Void, Never>?
+    @ObservationIgnored var linkRefreshIsQueued = false
     var compatSheetGameID: UUID?
     private var knownWinetricksVerbs: Set<String> = []
 
@@ -93,7 +101,7 @@ final class GameLibrary {
         load()
         syncAllSteamLibraries(announce: false)
         refreshLinkHandlers()
-        startSteamLibraryWatcher()
+        startWatching()
         Task { await resumeSessions() }
     }
 
@@ -118,13 +126,30 @@ final class GameLibrary {
                              message: "These files are damaged or can't be opened. Nothing was changed or deleted:\n\n"
                                 + unreadable.map { ($0 as NSString).abbreviatingWithTildeInPath }.joined(separator: "\n"))
         }
-        for game in games {
-            if let image = NSImage(contentsOf: game.iconURL) {
-                icons[game.id] = image
-                palettes[game.id] = image.palette()
-                backdrops[game.id] = image.backdrop()
+        artworkTask = Task { await loadArtwork() }
+    }
+
+    /// Reads every game's artwork off the main thread, so the window doesn't wait for it.
+    private func loadArtwork() async {
+        let games = games
+        let batch = 24
+        for start in stride(from: 0, to: games.count, by: batch) {
+            let part = games[start..<min(start + batch, games.count)]
+            let loaded = await withTaskGroup(of: (UUID, Artwork?).self) { group in
+                for game in part { group.addTask(priority: .userInitiated) { (game.id, Artwork.load(for: game)) } }
+                return await group.reduce(into: [UUID: Artwork]()) { $0[$1.0] = $1.1 }
             }
+            // An icon set in the meantime is newer than the one read here, and a game can have been removed.
+            show(loaded.filter { icons[$0.key] == nil && self.game($0.key) != nil })
         }
+    }
+
+    /// Puts artwork on screen in one change per kind, however many games it's for.
+    private func show(_ artwork: [UUID: Artwork]) {
+        guard !artwork.isEmpty else { return }
+        icons.merge(artwork.mapValues(\.icon)) { $1 }
+        palettes.merge(artwork.compactMapValues(\.palette)) { $1 }
+        backdrops.merge(artwork.compactMapValues(\.backdrop)) { $1 }
     }
 
     func game(_ id: UUID?) -> Game? {
@@ -138,12 +163,44 @@ final class GameLibrary {
     func state(of id: UUID) -> RunState { states[id] ?? .idle }
 
     func save(_ game: Game) {
+        store(game)
+        write(game)
+        updateFolderWatchers()
+    }
+
+    /// Changes a game in memory at once and on disk shortly after, for settings that change with every keystroke.
+    func edit(_ id: UUID, _ change: (inout Game) -> Void) {
+        guard let old = game(id) else { return }
+        var game = old
+        change(&game)
+        guard game != old else { return }
+        store(game)
+        pendingWrites[id]?.cancel()
+        pendingWrites[id] = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, let self, let game = self.game(id) else { return }
+            self.write(game)
+        }
+    }
+
+    /// Writes edits that are still waiting, before something reads them or notwindows quits.
+    func flushEdits() {
+        for id in pendingWrites.keys {
+            if let game = game(id) { write(game) }
+        }
+    }
+
+    private func write(_ game: Game) {
+        pendingWrites.removeValue(forKey: game.id)?.cancel()
         do {
             try FileManager.default.createDirectory(at: game.directory, withIntermediateDirectories: true)
             try Self.encoder.encode(game).write(to: game.manifestURL, options: .atomic)
         } catch {
             report("Couldn't save \(game.name)", error)
         }
+    }
+
+    private func store(_ game: Game) {
         if let index = games.firstIndex(where: { $0.id == game.id }) {
             let isRenamed = games[index].name != game.name
             games[index] = game
@@ -179,6 +236,7 @@ final class GameLibrary {
         if game.isSteamLauncher {
             for child in steamGames(of: game.id) where !remove(child) { return false }
         }
+        flushEdits()
         do {
             try handOffPrefix(of: game)
         } catch {
@@ -196,6 +254,7 @@ final class GameLibrary {
         palettes[game.id] = nil
         backdrops[game.id] = nil
         states[game.id] = nil
+        updateFolderWatchers()
         return true
     }
 
@@ -204,21 +263,37 @@ final class GameLibrary {
         if let image, let png = image.pngData() {
             try? FileManager.default.createDirectory(at: game.directory, withIntermediateDirectories: true)
             try? png.write(to: game.iconURL)
-            let stored = NSImage(data: png)
-            icons[id] = stored
-            palettes[id] = stored?.palette()
-            backdrops[id] = stored?.backdrop()
+            icons[id] = NSImage(data: png)
+            let icon = icons[id]
+            Task {
+                // Works out the colours and backdrop, and keeps them for next time.
+                guard let artwork = await Task.detached(priority: .userInitiated, operation: { Artwork.load(for: game) }).value,
+                      icons[id] === icon else { return }
+                show([id: artwork])
+            }
         } else {
             try? FileManager.default.removeItem(at: game.iconURL)
+            try? FileManager.default.removeItem(at: game.artworkCacheURL)
             icons[id] = nil
             palettes[id] = nil
             backdrops[id] = nil
         }
     }
 
-    func refreshIconFromExecutable(_ id: UUID) {
-        guard let url = game(id)?.executableURL, let image = PEIconExtractor.image(fromExecutableAt: url) else { return }
-        setIcon(image, for: id)
+    /// Takes the icon out of a program, the game's own unless told otherwise, in the background: some are gigabytes
+    /// and on slow drives. `fallback` is used when it has none; otherwise the icon stays as it is.
+    func refreshIconFromExecutable(_ id: UUID, from program: URL? = nil, fallback: NSImage? = nil) {
+        guard let url = program ?? game(id)?.executableURL else {
+            if let fallback { setIcon(fallback, for: id) }
+            return
+        }
+        Task {
+            let found = await Task.detached(priority: .userInitiated) { PEIconExtractor.icoData(fromExecutableAt: url) }.value
+            // Meanwhile another executable can have been chosen.
+            guard program != nil || game(id)?.executableURL == url else { return }
+            let image = found.flatMap { NSImage(data: $0) }
+            if let image = image?.isValid == true ? image : fallback { setIcon(image, for: id) }
+        }
     }
 
     // MARK: Adding games
@@ -251,7 +326,7 @@ final class GameLibrary {
         if let prefix { shareGame(&created, prefix: prefix) }
         let game = created
         save(game)
-        if let image = PEIconExtractor.image(fromExecutableAt: setup) { setIcon(image, for: game.id) }
+        refreshIconFromExecutable(game.id, from: setup)
         runInstaller(setup, for: game.id)
         return game
     }
@@ -260,11 +335,7 @@ final class GameLibrary {
         do {
             let result = try WrapperImporter.importWrapper(at: app)
             save(result.game)
-            if result.game.executableURL.map({ PEIconExtractor.image(fromExecutableAt: $0) }) != nil {
-                refreshIconFromExecutable(result.game.id)
-            } else if let icon = result.icon {
-                setIcon(icon, for: result.game.id)
-            }
+            refreshIconFromExecutable(result.game.id, fallback: result.icon)
             if result.game.executablePath.isEmpty { scanForExecutables(result.game.id) }
         } catch {
             report("Couldn't import \(app.lastPathComponent)", error)
@@ -291,7 +362,7 @@ final class GameLibrary {
             }
         }
         candidates[id] = nil
-        if icons[id] == nil || PEIconExtractor.image(fromExecutableAt: url) != nil { refreshIconFromExecutable(id) }
+        refreshIconFromExecutable(id)
         Task {
             await analyzeCompatibility(id, autoApply: autoApplyCompat)
             syncSteamLibrary(id)

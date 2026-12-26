@@ -40,7 +40,7 @@ struct LogSheet: View {
     }
 
     private func load() {
-        let raw = LogDiagnostics.readLog(game.lastLogURL) ?? ""
-        text = String(raw.suffix(200_000))
+        let log = game.lastLogURL
+        Task { text = await Task.detached { LogDiagnostics.readTail(log, limit: 200_000) }.value ?? "" }
     }
 }

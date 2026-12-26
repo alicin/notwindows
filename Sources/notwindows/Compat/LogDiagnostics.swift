@@ -98,6 +98,19 @@ enum LogDiagnostics {
         path.replacingOccurrences(of: #"\\"#, with: "\\").split(separator: "\\").last.map(String.init) ?? path
     }
 
+    /// The last lines of a log, reading no more than `limit` bytes of it.
+    static func readTail(_ url: URL, limit: Int) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        let start = size > UInt64(limit) ? size - UInt64(limit) : 0
+        try? handle.seek(toOffset: start)
+        guard let data = try? handle.read(upToCount: limit) else { return size == 0 ? "" : nil }
+        // Starting partway in, the first line is cut off.
+        let whole = start == 0 ? data : data.firstIndex(of: UInt8(ascii: "\n")).map { data[data.index(after: $0)...] } ?? data
+        return String(decoding: whole, as: UTF8.self)
+    }
+
     /// The start and end of a long log, where load failures and crashes show up.
     static func readLog(_ url: URL, limit: Int = 4 << 20) -> String? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
