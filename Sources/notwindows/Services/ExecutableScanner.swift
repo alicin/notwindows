@@ -9,7 +9,9 @@ enum ExecutableScanner {
         var id: URL { url }
     }
 
-    private static let skippedDirectories: Set<String> = ["windows", "temp", "cache", "_commonredist", "redist", "redistributables", "directx", "vcredist", "dotnet", "__installer", "support"]
+    private static let skippedDirectories: Set<String> = ["windows", "temp", "cache", "_commonredist", "redist", "redistributables", "directx", "vcredist", "dotnet", "__installer", "support",
+        // What Wine puts in Program Files itself.
+        "internet explorer", "windows media player", "windows nt"]
     private static let noisyNames = ["unins", "setup", "install", "redist", "vcredist", "dxsetup", "crash", "report", "helper", "updater", "update", "launcherpatcher", "cefprocess", "webhelper", "dotnet", "uploader", "benchmark", "touchup", "cleanup", "easyanticheat_setup", "ue4prereq", "prereq"]
 
     /// With `createdAfter`, files an installer just wrote rank first, which matters in prefixes shared with other games.

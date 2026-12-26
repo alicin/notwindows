@@ -555,7 +555,16 @@ final class GameLibrary {
             .replacingOccurrences(of: "_", with: " ")
             .replacingOccurrences(of: #"(?i)^(setup|install(er)?)[ -]+(?=\S)"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"(?i)[ -]?(win64[- ]shipping|setup|installer)$"#, with: "", options: .regularExpression)
-        return cleaned.trimmingCharacters(in: .whitespaces).isEmpty ? stem : cleaned
+        return spelledByFolder(cleaned.trimmingCharacters(in: .whitespaces).isEmpty ? stem : cleaned, of: executable)
+    }
+
+    /// Folders often spell a game's name better than its program does: `Hollow Knight/hollow_knight.exe`.
+    nonisolated private static func spelledByFolder(_ name: String, of executable: URL) -> String {
+        func letters(_ text: String) -> String { text.lowercased().filter { $0.isLetter || $0.isNumber } }
+        func words(_ text: String) -> Int { text.split(separator: " ").count }
+        return executable.deletingLastPathComponent().pathComponents.suffix(3).last {
+            letters($0) == letters(name) && (words($0) > words(name) || words($0) == words(name) && name == name.lowercased() && $0 != $0.lowercased())
+        } ?? name
     }
 
     // MARK: Running
