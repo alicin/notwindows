@@ -40,7 +40,7 @@ struct LogSheet: View {
     }
 
     private func load() {
-        let raw = (try? String(contentsOf: game.lastLogURL, encoding: .utf8)) ?? ""
+        let raw = LogDiagnostics.readLog(game.lastLogURL) ?? ""
         text = String(raw.suffix(200_000))
     }
 }

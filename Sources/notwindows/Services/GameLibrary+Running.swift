@@ -21,6 +21,26 @@ struct Preparation {
 struct SessionHeartbeat: Codable {
     var start: Date
     var lastSeen: Date
+    /// The Mac's awake time at both moments, which leaves out sleep. Missing in files from older versions.
+    var awakeAtStart: TimeInterval?
+    var awakeLastSeen: TimeInterval?
+    /// The settings the game was launched with.
+    var setup: KnownGoodSetup?
+
+    static func starting(at start: Date, setup: KnownGoodSetup?) -> SessionHeartbeat {
+        let awake = ProcessInfo.processInfo.systemUptime
+        return SessionHeartbeat(start: start, lastSeen: start, awakeAtStart: awake, awakeLastSeen: awake, setup: setup)
+    }
+
+    mutating func beat() {
+        lastSeen = Date()
+        awakeLastSeen = ProcessInfo.processInfo.systemUptime
+    }
+
+    var played: TimeInterval {
+        if let awakeAtStart, let awakeLastSeen { return max(0, awakeLastSeen - awakeAtStart) }
+        return max(0, lastSeen.timeIntervalSince(start))
+    }
 }
 
 extension Game {
@@ -120,8 +140,6 @@ extension GameLibrary {
                 try? FileManager.default.removeItem(at: session.game.lastLogURL)
                 try await session.initializePrefix(log: session.game.lastLogURL)
             }
-            // Keep WineDbg from blocking prefix shutdown on an unhandled background-thread fault.
-            try await session.disableCrashDialogIfNeeded(log: session.game.lastLogURL)
             let fingerprint = session.game.settings.registryFingerprint
             // A game still waiting for its executable has no name to scope settings to, and writing them prefix-wide
             // would overwrite the other games' settings.
@@ -176,6 +194,8 @@ extension GameLibrary {
             progress(run, "Starting…")
         }
         guard await prepare(id, for: run), isCurrent(run), var session = session(for: id) else { return false }
+        // Settings can be changed while the game runs, so what it was launched with is noted here.
+        let setup = self.game(id).map(KnownGoodSetup.init)
         if session.game.isSteamGame {
             await applySteamInstallScript(for: session.game, session: session, run: run)
             guard isCurrent(run) else { return false }
@@ -230,7 +250,7 @@ extension GameLibrary {
                     self.finishRun(run, status: status)
                 }
             }
-            markRunning(run, since: started)
+            markRunning(run, .starting(at: started, setup: setup))
             update(id) { $0.lastPlayedAt = started }
             show(Toast(symbol: "play.fill", title: "Launching \(game.name)", detail: game.settings.direct3DBackend.title), for: id)
             return true
@@ -240,9 +260,10 @@ extension GameLibrary {
         }
     }
 
-    private func markRunning(_ run: Activity, since start: Date) {
+    private func markRunning(_ run: Activity, _ heartbeat: SessionHeartbeat) {
         stopRequests.remove(run.gameID)
-        states[run.gameID] = .running(since: start)
+        heartbeats[run.gameID] = heartbeat
+        states[run.gameID] = .running(since: heartbeat.start)
         saveHeartbeat(run.gameID)
         activityTasks[run.gameID] = Task { [weak self] in
             while true {
@@ -265,11 +286,12 @@ extension GameLibrary {
     }
 
     private func finishRun(_ run: Activity, status: Int32?) {
-        guard isCurrent(run), case .running(let started) = state(of: run.gameID) else { return }
+        guard isCurrent(run), state(of: run.gameID).isRunning, var heartbeat = heartbeats.removeValue(forKey: run.gameID) else { return }
+        heartbeat.beat()
         activityTasks[run.gameID]?.cancel()
         end(run)
-        recordSession(PlaySession(start: started, duration: Date().timeIntervalSince(started), exitCode: status,
-                                  wasStopped: stopRequests.remove(run.gameID) != nil), for: run.gameID)
+        recordSession(PlaySession(start: heartbeat.start, duration: heartbeat.played, exitCode: status,
+                                  wasStopped: stopRequests.remove(run.gameID) != nil), setup: heartbeat.setup, for: run.gameID)
     }
 
     // MARK: Stopping
@@ -353,8 +375,8 @@ extension GameLibrary {
     }
 
     private func saveHeartbeat(_ id: UUID) {
-        guard case .running(let since) = state(of: id), let game = game(id),
-              let data = try? JSONEncoder().encode(SessionHeartbeat(start: since, lastSeen: Date())) else { return }
+        heartbeats[id]?.beat()
+        guard let game = game(id), let heartbeat = heartbeats[id], let data = try? JSONEncoder().encode(heartbeat) else { return }
         try? data.write(to: game.heartbeatURL, options: .atomic)
     }
 
@@ -368,15 +390,15 @@ extension GameLibrary {
             // Looking took a moment, in which the game can have been started or its session recorded.
             guard state(of: game.id) == .idle, game.heartbeatURL.exists else { continue }
             if isRunning, let run = begin(game.id, "Running…") {
-                markRunning(run, since: heartbeat.start)
+                markRunning(run, heartbeat)
                 Task {
                     await waitForExit(in: game.prefixURL, from: target)
                     finishRun(run, status: nil)
                 }
             } else {
                 // How it ended is unknown, and so is anything after the last time it was seen.
-                recordSession(PlaySession(start: heartbeat.start, duration: max(0, heartbeat.lastSeen.timeIntervalSince(heartbeat.start)),
-                                          exitCode: nil), for: game.id, announce: false)
+                recordSession(PlaySession(start: heartbeat.start, duration: heartbeat.played, exitCode: nil),
+                              setup: heartbeat.setup, for: game.id, announce: false)
             }
         }
     }
@@ -414,8 +436,9 @@ extension GameLibrary {
             guard await prepare(id, for: activity), isCurrent(activity), let session = session(for: id) else { return }
             progress(activity, "Running installer…")
             let started = Date()
+            let status: Int32
             do {
-                _ = try await session.run(executable: setup, log: session.game.lastLogURL)
+                status = try await session.run(executable: setup, log: session.game.lastLogURL)
                 // With another game running in the prefix the Wine server never goes idle, so trust the installer's
                 // own process to last until it's done.
                 if isCurrent(activity), !prefixMates(of: session.game).contains(where: { state(of: $0.id).isBusy }) {
@@ -424,12 +447,21 @@ extension GameLibrary {
                 }
             } catch {
                 report("The installer couldn't start", error)
+                return
             }
             scanForExecutables(id, createdAfter: started)
             guard isCurrent(activity) else { return }
+            guard Self.installerSucceeded(status) else {
+                show(Toast(symbol: "exclamationmark.triangle.fill", title: "The installer reported a problem",
+                           detail: "Exit status \(status). If the game was installed anyway, pick its executable.", tint: .orange), for: id)
+                return
+            }
             show(Toast(symbol: "checkmark.circle.fill", title: "Installer finished", detail: "Pick \(session.game.name)'s executable to finish adding it.", tint: .green), for: id)
         }
     }
+
+    /// Windows Installer also succeeds with 3010 and 1641, which ask for a restart. macOS only passes on the low byte.
+    nonisolated static func installerSucceeded(_ status: Int32) -> Bool { [0, 3010 & 0xff, 1641 & 0xff].contains(status) }
 
     // MARK: Winetricks
 

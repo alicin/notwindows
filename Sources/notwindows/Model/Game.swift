@@ -177,6 +177,8 @@ struct PlaySession: Codable, Hashable {
 
     var isQuickCrash: Bool { !wasStopped && duration < Self.quickCrashLimit && (exitCode ?? 0) != 0 }
     var isLong: Bool { duration >= Self.knownGoodAfter }
+    /// Stopping a game makes it exit with an error, which says nothing about the setup.
+    var endedInError: Bool { !wasStopped && (exitCode ?? 0) != 0 }
 }
 
 /// The settings a game had in a long session, to tell whether it still runs that way and to go back to them.
@@ -188,13 +190,25 @@ struct KnownGoodSetup: Codable, Hashable {
     var executablePath: String
     var arguments: String
 
-    init(game: Game, session: PlaySession) {
-        date = session.start
-        duration = session.duration
+    /// The game's settings as they are now, before it's known whether they work.
+    init(game: Game) {
+        date = Date()
+        duration = 0
         settings = game.settings
         engineName = game.engineName
         executablePath = game.executablePath
         arguments = game.arguments
+    }
+
+    init(game: Game, session: PlaySession) {
+        self = KnownGoodSetup(game: game).proven(by: session)
+    }
+
+    func proven(by session: PlaySession) -> KnownGoodSetup {
+        var copy = self
+        copy.date = session.start
+        copy.duration = session.duration
+        return copy
     }
 
     func matches(_ game: Game) -> Bool {

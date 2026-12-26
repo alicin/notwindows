@@ -35,6 +35,17 @@ struct SharedSettingsTests {
         #expect(try SharedSettings.decode(data) == shared)
     }
 
+    @Test func leavesOutTheHomeFolder() {
+        var game = sampleGame()
+        game.settings.environment = [("DXVK_HUD", "fps"), ("A", "/Users/sam/mods"), ("B", #"Z:\users\SAM"#), ("C", "/Users/samantha/x")]
+            .map { EnvironmentVariable(key: $0.0, value: $0.1) }
+        let (shared, removed) = SharedSettings(game: game, winetricks: []).withoutPrivatePaths(home: "/Users/sam")
+        #expect(shared.settings.environment.map(\.key) == ["DXVK_HUD", "C"])
+        #expect(shared.arguments == "-windowed" && removed.count == 2)
+        game.arguments = "-config /Users/sam/a.cfg"
+        #expect(SharedSettings(game: game, winetricks: []).withoutPrivatePaths(home: "/Users/sam").settings.arguments.isEmpty)
+    }
+
     @Test func rejectsFilesFromNewerVersions() throws {
         var shared = SharedSettings(game: sampleGame(), winetricks: [])
         shared.format = SharedSettings.currentFormat + 1

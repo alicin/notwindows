@@ -199,22 +199,28 @@ final class RuntimeManager {
            cached.contains("w_metadata ") {
             return url
         }
-        try? FileManager.default.removeItem(at: url)
+        try await downloadWinetricks()
+        return url
+    }
 
-        let script = try await Downloader.string(Self.winetricksURL)
+    /// Replaces the script only once a new one has arrived whole, so a failed update leaves the old one working.
+    private func downloadWinetricks() async throws {
+        try Self.installWinetricks(try await Downloader.string(Self.winetricksURL))
+    }
+
+    nonisolated static func installWinetricks(_ script: String) throws {
         guard script.contains("w_metadata ") else {
             throw URLError(.badServerResponse, userInfo: [
                 NSLocalizedDescriptionKey: "The Winetricks server did not return a valid script."
             ])
         }
+        let url = Paths.tools.appendingPathComponent("winetricks")
         try FileManager.default.createDirectory(at: Paths.tools, withIntermediateDirectories: true)
-        try Data(script.utf8).write(to: url)
+        try Data(script.utf8).write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
-        return url
     }
 
     func refreshWinetricks() async throws {
-        try? FileManager.default.removeItem(at: Paths.tools.appendingPathComponent("winetricks"))
-        _ = try await winetricksScript()
+        try await downloadWinetricks()
     }
 }

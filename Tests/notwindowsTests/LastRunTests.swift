@@ -56,6 +56,8 @@ struct LogDiagnosticsTests {
         #expect(text.hasPrefix(start))
         #expect(text.hasSuffix(end))
         #expect(text.count < 1100)
+        let damaged = try makeFile("damaged.log", in: folder, contents: Data("before ".utf8) + Data([0xff]) + Data(" after".utf8))
+        #expect(LogDiagnostics.readLog(damaged)?.hasSuffix(" after") == true)
     }
 }
 

@@ -220,9 +220,10 @@ struct GameSettings: Codable, Hashable {
 
     init() {}
 
-    /// Values written into the prefix registry; launching compares this against what was last applied.
+    /// Values written into the prefix registry; launching compares this against what was last applied. Raise the number
+    /// in front when RegistryWriter writes something new, so existing prefixes get it too.
     var registryFingerprint: String {
-        [retinaMode, fontSmoothing, commandAsControl, optionAsAlt].map { $0 ? "1" : "0" }.joined()
+        "2:" + [retinaMode, fontSmoothing, commandAsControl, optionAsAlt].map { $0 ? "1" : "0" }.joined()
             + windowsVersion.rawValue
     }
 

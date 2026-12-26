@@ -143,7 +143,7 @@ private struct InstalledEngineRow: View {
     @State private var size: Int64?
 
     var body: some View {
-        let users = library.games.filter { $0.engineName == engine.name }.count
+        let users = library.games(using: engine).count
         let isDefault = engines.defaultEngineName == engine.name
         let capabilities = engine.capabilities
         let update = engines.catalog.first { $0.family == engine.family && !engines.isInstalled($0.name) }
@@ -187,7 +187,8 @@ private struct InstalledEngineRow: View {
                     .disabled(isDefault)
                 Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([engine.directory]) }
                 Divider()
-                Button("Remove", systemImage: "trash", role: .destructive) {
+                Button("Move to Trash…", systemImage: "trash", role: .destructive) {
+                    guard confirmRemoval() else { return }
                     do { try engines.remove(engine) } catch { library.report("Couldn't remove engine", error) }
                 }
                 .disabled(users > 0)
@@ -197,7 +198,7 @@ private struct InstalledEngineRow: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help(users > 0 ? "In use by \(users) game\(users == 1 ? "" : "s"), so it can't be removed" : "More")
+            .help(users > 0 ? "\(users) game\(users == 1 ? " uses" : "s use") it, so it can't be removed. Switch \(users == 1 ? "it" : "them") to another engine\(isDefault ? " or change the default" : "") first." : "More")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
@@ -205,6 +206,17 @@ private struct InstalledEngineRow: View {
             let directory = engine.directory
             size = await Task.detached(priority: .utility) { FileManager.default.allocatedSize(of: directory) }.value
         }
+    }
+}
+
+private extension InstalledEngineRow {
+    func confirmRemoval() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Move \(engine.displayName) to the Trash?"
+        alert.informativeText = "No game in your library uses it. You can download it again from this page."
+        alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 }
 

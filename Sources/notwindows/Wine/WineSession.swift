@@ -71,21 +71,13 @@ struct WineSession {
         let status = try await ProcessRunner.run(engine.loader, ["wineboot", "--init"], environment: env, log: log)
         await waitUntilIdle(environment: env)
         guard status == 0, game.isPrefixInitialized else {
-            throw ProcessRunner.Failure(command: "wineboot --init", status: status, output: (try? String(contentsOf: log, encoding: .utf8)) ?? "")
+            throw ProcessRunner.Failure(command: "wineboot --init", status: status, output: LogDiagnostics.readLog(log) ?? "")
         }
     }
 
     func applyRegistry(log: URL) async throws {
         let scope = scopesRegistryToApp ? game.executableURL?.lastPathComponent : nil
         try await importRegistry(RegistryWriter.document(for: game.settings, appExecutable: scope), log: log)
-    }
-
-    /// Prevents WineDbg's default GUI from holding a crashed background thread open during shutdown.
-    func disableCrashDialogIfNeeded(log: URL) async throws {
-        let key = #"HKCU\Software\Wine\WineDbg"#
-        let value = await registryValue(key: key, name: "ShowCrashDialog")?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard value?.lowercased() != "0x0" else { return }
-        try await importRegistry(RegistryWriter.headlessCrashHandling, log: log)
     }
 
     /// Imports a .reg document into the prefix with regedit.

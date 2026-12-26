@@ -151,7 +151,7 @@ final class EngineManager {
     }
 
     func remove(_ engine: Engine) throws {
-        try FileManager.default.removeItem(at: engine.directory)
+        try FileManager.default.trashItem(at: engine.directory, resultingItemURL: nil)
         reload()
     }
 

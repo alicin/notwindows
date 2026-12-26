@@ -94,6 +94,31 @@ struct SharedSettings: Codable, Equatable {
     }
 }
 
+extension SharedSettings {
+    /// The settings without environment variables and launch arguments that name this Mac's home folder, which holds
+    /// the user's name, and what was left out.
+    func withoutPrivatePaths(home: String = NSHomeDirectory()) -> (settings: SharedSettings, removed: [String]) {
+        // Windows programs see it as Z:\Users\name.
+        func isPrivate(_ text: String) -> Bool {
+            let text = text.replacingOccurrences(of: #"\"#, with: "/")
+            guard let range = text.range(of: home, options: .caseInsensitive) else { return false }
+            return range.upperBound == text.endIndex || !(text[range.upperBound].isLetter || text[range.upperBound].isNumber)
+        }
+        var copy = self
+        var removed: [String] = []
+        copy.settings.environment.removeAll {
+            guard isPrivate($0.value) else { return false }
+            removed.append("the environment variable \($0.key)")
+            return true
+        }
+        if isPrivate(arguments) {
+            copy.arguments = ""
+            removed.append("the launch arguments")
+        }
+        return (copy, removed)
+    }
+}
+
 extension GameLibrary {
     struct ImportResult {
         /// The engine the settings asked for, when it isn't installed here.
@@ -105,7 +130,7 @@ extension GameLibrary {
 
     func sharedSettings(of id: UUID, note: String? = nil) -> SharedSettings? {
         game(id).map { SharedSettings(game: $0, winetricks: installedWinetricksVerbs(id).sorted(),
-                                      gameEngine: compatReports[id]?.executable?.engineLabel, note: note) }
+                                      gameEngine: compatReports[id]?.executable?.engineLabel, note: note).withoutPrivatePaths().settings }
     }
 
     /// Takes over another player's settings. The engine is only switched when it's installed, and Steam games keep

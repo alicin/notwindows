@@ -276,7 +276,7 @@ struct WinetricksSheet: View {
     /// Tails the job's log while it runs, then refreshes installed status once.
     private func followLog() async {
         while !Task.isCancelled {
-            if let log = job?.log, let text = try? String(contentsOf: log, encoding: .utf8) {
+            if let log = job?.log, let text = LogDiagnostics.readLog(log) {
                 let tail = String(text.suffix(20_000))
                 if tail != logText { logText = tail }
             }

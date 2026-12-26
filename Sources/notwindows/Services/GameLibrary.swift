@@ -52,6 +52,8 @@ final class GameLibrary {
     /// Who owns each busy game's state, and the task doing the work. See GameLibrary+Running.
     @ObservationIgnored var activities: [UUID: Activity] = [:]
     @ObservationIgnored var activityTasks: [UUID: Task<Void, Never>] = [:]
+    /// The sessions of running games.
+    @ObservationIgnored var heartbeats: [UUID: SessionHeartbeat] = [:]
     /// Prefixes being set up, by path.
     @ObservationIgnored var preparations: [String: Preparation] = [:]
     /// Games held back until Steam has signed in.
@@ -99,11 +101,23 @@ final class GameLibrary {
 
     func load() {
         let folders = (try? FileManager.default.contentsOfDirectory(at: Paths.games, includingPropertiesForKeys: nil)) ?? []
+        var unreadable: [String] = []
         games = folders.compactMap { folder in
-            guard let data = try? Data(contentsOf: folder.appendingPathComponent("game.json")) else { return nil }
-            return try? Self.decoder.decode(Game.self, from: data)
+            let manifest = folder.appendingPathComponent("game.json")
+            guard manifest.exists else { return nil }
+            do {
+                return try Self.decoder.decode(Game.self, from: Data(contentsOf: manifest))
+            } catch {
+                unreadable.append(manifest.path)
+                return nil
+            }
         }
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        if !unreadable.isEmpty {
+            alert = AppAlert(title: unreadable.count == 1 ? "A game couldn't be loaded" : "\(unreadable.count) games couldn't be loaded",
+                             message: "These files are damaged or can't be opened. Nothing was changed or deleted:\n\n"
+                                + unreadable.map { ($0 as NSString).abbreviatingWithTildeInPath }.joined(separator: "\n"))
+        }
         for game in games {
             if let image = NSImage(contentsOf: game.iconURL) {
                 icons[game.id] = image
@@ -131,11 +145,22 @@ final class GameLibrary {
             report("Couldn't save \(game.name)", error)
         }
         if let index = games.firstIndex(where: { $0.id == game.id }) {
+            let isRenamed = games[index].name != game.name
             games[index] = game
+            if isRenamed { sortGames() }
         } else {
             games.append(game)
-            games.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            sortGames()
         }
+    }
+
+    private func sortGames() {
+        games.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// The games `engine` runs, including those that follow the default engine or their launcher's.
+    func games(using engine: Engine) -> [Game] {
+        games.filter { engines.engine(named: (launcher(of: $0) ?? $0).engineName)?.name == engine.name }
     }
 
     func update(_ id: UUID, _ change: (inout Game) -> Void) {
@@ -393,21 +418,38 @@ final class GameLibrary {
         }
     }
 
+    nonisolated private static let genericWords: Set<String> = [
+        "game", "launcher", "launch", "start", "protected", "play", "setup", "install", "installer", "main", "bin", "binaries", "win", "x", "shipping", "client",
+    ]
+    nonisolated private static let sharedFolderNames: Set<String> = [
+        "drive_c", "games", "downloads", "desktop", "documents", "applications", "program files", "program files (x86)", "common", "users", "volumes",
+    ]
+
+    /// Whether a name is made up only of words like "game", "launcher" and "x64", so it doesn't name the game.
+    nonisolated private static func isGenericName(_ name: String) -> Bool {
+        let words = name.replacingOccurrences(of: #"([a-z])([A-Z])"#, with: "$1 $2", options: .regularExpression)
+            .lowercased().split { !$0.isLetter }.map(String.init)
+        return words.allSatisfy(genericWords.contains)
+    }
+
     nonisolated static func suggestedName(for executable: URL) -> String {
         let stem = executable.deletingPathExtension().lastPathComponent
         if stem.lowercased() == "steam" { return "Steam" }
-        let generic = ["game", "launcher", "start", "play", "setup", "install", "main", "bin", "win64", "win32", "x64", "binaries"]
         var name = stem
         var folder = executable.deletingLastPathComponent()
-        while generic.contains(where: { name.lowercased().hasPrefix($0) }) || generic.contains(name.lowercased()) {
+        while isGenericName(name) {
             let candidate = folder.lastPathComponent
-            guard !candidate.isEmpty, candidate != "/", candidate != "drive_c" else { break }
+            // Past the game's own folders there are only shared ones, whose names say nothing about it.
+            guard !candidate.isEmpty, candidate != "/", folder.standardizedFileURL != FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL,
+                  !sharedFolderNames.contains(candidate.lowercased()) else { name = stem; break }
             name = candidate
             folder = folder.deletingLastPathComponent()
         }
-        return name
+        let cleaned = name
             .replacingOccurrences(of: "_", with: " ")
+            .replacingOccurrences(of: #"(?i)^(setup|install(er)?)[ -]+(?=\S)"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"(?i)[ -]?(win64[- ]shipping|setup|installer)$"#, with: "", options: .regularExpression)
+        return cleaned.trimmingCharacters(in: .whitespaces).isEmpty ? stem : cleaned
     }
 
     // MARK: Running
@@ -444,13 +486,18 @@ final class GameLibrary {
         return session
     }
 
-    func recordSession(_ session: PlaySession, for id: UUID, announce: Bool = true) {
+    /// `setup` is what the game was launched with; without it, its current settings are taken.
+    func recordSession(_ session: PlaySession, setup: KnownGoodSetup? = nil, for id: UUID, announce: Bool = true) {
         let elapsed = session.duration
         if let game = game(id) { try? FileManager.default.removeItem(at: game.heartbeatURL) }
         update(id) { game in
             game.totalPlaytime += elapsed
             game.lastSession = session
-            if session.isLong { game.knownGood = KnownGoodSetup(game: game, session: session) }
+            // A session that ended in an error doesn't replace a setup that worked. Some games always end that way, so
+            // without one it still counts.
+            if session.isLong, !session.endedInError || game.knownGood == nil {
+                game.knownGood = (setup ?? KnownGoodSetup(game: game)).proven(by: session)
+            }
         }
         refreshLinkHandlers()
         if let game = game(id), game.isSteamLauncher {

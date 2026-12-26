@@ -179,6 +179,96 @@ extension LibraryTests {
             #expect(!game.heartbeatURL.exists)
         }
 
+        @Test func anOrdinaryLaunchAsksWineForNothing() async throws {
+            let game = try fake.addGame("Quick")
+            library.play(game.id)
+            #expect(await fake.wait { isRunning(game) })
+            library.stop(game.id, force: true)
+            #expect(await fake.wait { isIdle(game) })
+            #expect(fake.calls(game).filter { $0.hasPrefix("regedit") }.count == 1)
+            library.play(game.id)
+            #expect(await fake.wait { isRunning(game) })
+            // The registry settings, crash dialog included, were written the first time.
+            #expect(fake.calls(game).filter { $0.hasPrefix("regedit") }.count == 1)
+            #expect(!fake.calls(game).contains { $0.hasPrefix("reg ") })
+            library.stop(game.id, force: true)
+            #expect(await fake.wait { isIdle(game) })
+        }
+
+        // MARK: Known good
+
+        @Test func knownGoodIsWhatTheGameWasLaunchedWith() async throws {
+            let game = try fake.addGame("Good")
+            library.update(game.id) { $0.settings.direct3DBackend = .dxmt }
+            library.play(game.id)
+            #expect(await fake.wait { isRunning(game) })
+            library.update(game.id) { $0.settings.direct3DBackend = .dxvk }
+            // Ten awake minutes.
+            library.heartbeats[game.id]?.awakeAtStart? -= 600
+            library.stop(game.id, force: true)
+            #expect(await fake.wait { isIdle(game) })
+            let played = try #require(library.game(game.id))
+            #expect(played.knownGood?.settings.direct3DBackend == .dxmt)
+            #expect(played.settings.direct3DBackend == .dxvk && !played.isKnownGood)
+            #expect(abs(played.totalPlaytime - 600) < 10)
+        }
+
+        @Test func aCrashKeepsTheEarlierKnownGood() throws {
+            let game = try fake.addGame("Crash")
+            func play(_ backend: Direct3DBackend, exit: Int32, stopped: Bool = false, seconds: TimeInterval = 400) -> Direct3DBackend? {
+                library.update(game.id) { $0.settings.direct3DBackend = backend }
+                library.recordSession(PlaySession(start: Date(), duration: seconds, exitCode: exit, wasStopped: stopped), for: game.id)
+                return library.game(game.id)?.knownGood?.settings.direct3DBackend
+            }
+            #expect(play(.wined3d, exit: 3, seconds: 100) == nil)
+            #expect(play(.wined3d, exit: 3) == .wined3d)
+            #expect(play(.dxmt, exit: 0) == .dxmt)
+            #expect(play(.dxvk, exit: 3) == .dxmt)
+            #expect(play(.dxvk, exit: 9, stopped: true) == .dxvk)
+        }
+
+        @Test func playtimeLeavesOutSleep() {
+            let start = Date(timeIntervalSince1970: 0)
+            var heartbeat = SessionHeartbeat(start: start, lastSeen: start.addingTimeInterval(9000), awakeAtStart: 100, awakeLastSeen: 1900)
+            #expect(heartbeat.played == 1800)
+            heartbeat.awakeAtStart = nil
+            #expect(heartbeat.played == 9000)
+        }
+
+        // MARK: Library
+
+        @Test func renamingKeepsTheOrder() throws {
+            let first = try fake.addGame("Alpha"), second = try fake.addGame("Beta")
+            library.update(first.id) { $0.name = "Zeta" }
+            #expect(library.games.map(\.id) == [second.id, first.id])
+        }
+
+        @Test func reportsGamesItCantRead() throws {
+            let game = try fake.addGame("Damaged")
+            let broken = Data("{ nope".utf8)
+            try broken.write(to: game.manifestURL)
+            library.load()
+            #expect(library.game(game.id) == nil)
+            #expect(library.alert?.message.contains(game.id.uuidString) == true)
+            #expect(try Data(contentsOf: game.manifestURL) == broken)
+        }
+
+        @Test func countsGamesThatFollowTheDefaultEngine() throws {
+            let (steam, game) = try fake.addSteam()
+            var other = try fake.addGame("Other")
+            other.engineName = "Elsewhere"
+            library.save(other)
+            let engine = try #require(library.engines.engine(named: "Fake"))
+            library.engines.defaultEngineName = "Fake"
+            #expect(Set(library.games(using: engine).map(\.id)) == [steam.id, game.id])
+        }
+
+        @Test func aBadWinetricksDownloadKeepsTheOldScript() throws {
+            try RuntimeManager.installWinetricks("w_metadata old")
+            #expect(throws: URLError.self) { try RuntimeManager.installWinetricks("<html>Not found</html>") }
+            #expect(try String(contentsOf: Paths.tools.appendingPathComponent("winetricks"), encoding: .utf8) == "w_metadata old")
+        }
+
         // MARK: Shared prefixes
 
         private func addGuest(_ name: String, exe: String, in owner: Game) throws -> Game {
