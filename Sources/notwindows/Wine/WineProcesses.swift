@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// A Wine process, as macOS reports it. Command lines carry Windows paths for programs Wine started itself.
 struct WineProcess: Hashable {
@@ -48,6 +48,13 @@ enum WineProcesses {
         let all = await running(in: prefix)
         guard let target else { return all }
         return all.filter { $0.runs(from: target) }
+    }
+
+    /// Whether the program in front of all others on the Mac runs in `prefix`.
+    @MainActor static func isInFront(_ prefix: URL) -> Bool {
+        guard let app = NSWorkspace.shared.frontmostApplication, let process = read(app.processIdentifier) else { return false }
+        return isOurs(process.program, roots: programRoots())
+            && GameLibrary.key(URL(fileURLWithPath: process.prefix, isDirectory: true)) == GameLibrary.key(prefix)
     }
 
     /// Where our engines and rosettax87 really are. The Engines folder, or one engine in it, can be a link to another

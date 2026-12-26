@@ -16,6 +16,23 @@ struct PerformanceRecord: Codable, Hashable {
         }
     }
 
+    /// What one program drew.
+    struct Drawing: Codable, Hashable {
+        var renderer: String?
+        var frameRate = Figure()
+        var times = FrameTimes()
+
+        var frames: Double { frameRate.average * frameRate.seconds }
+
+        mutating func add(_ frames: FrameLog.Count) {
+            let played = times.add(frames.times)
+            let count = frames.frames + Double(played.count - frames.times.count)
+            let seconds = frames.seconds + (played.reduce(0, +) - frames.times.reduce(0, +)) / 1000
+            // Next to nothing is left of a sample from a loading screen.
+            if count > 0, seconds > 0.25 { frameRate.add(count / seconds, for: seconds) }
+        }
+    }
+
     var start: Date
     /// What drew the game, to compare one with another.
     var renderer: String
@@ -31,16 +48,33 @@ struct PerformanceRecord: Codable, Hashable {
     var graphicsTemperature = Figure()
     /// Whether macOS slowed the Mac down to cool it.
     var wasTooHot = false
+    /// The frame rate during the slowest 1% of the frames. Nil when what draws the game only gives its rate.
+    var slowestRate: Double?
+    /// What each process drew, to tell the game from its launcher. Not needed once the session is over.
+    var drawings: [Int32: Drawing]?
+    /// What it was launched with that keeps the frame rate down.
+    var frameLimit: Int?
+    var isRetina: Bool?
 
     mutating func add(_ sample: PerformanceSample) {
         seconds += sample.seconds
-        if let frames = sample.frames { frameRate.add(frames.frames / frames.seconds, for: frames.seconds) }
+        if let frames = sample.frames {
+            // Without a process it's Wine that reports them. The renderer expected from the settings is the one then.
+            var all = drawings ?? [0: Drawing(renderer: renderer)]
+            all[frames.process ?? 0, default: Drawing()].add(frames)
+            if let name = sample.renderer { all[frames.process ?? 0]?.renderer = name }
+            drawings = all
+            if let game = all.max(by: { ($0.value.frames, $0.key) < ($1.value.frames, $1.key) })?.value {
+                frameRate = game.frameRate
+                slowestRate = game.times.slowestRate
+                if let name = game.renderer { renderer = name }
+            }
+        }
         if let value = sample.processor { processor.add(value, for: sample.seconds) }
         if let value = sample.memory { memory.add(value, for: sample.seconds) }
         if let value = sample.temperature.processor { processorTemperature.add(value, for: sample.seconds) }
         if let value = sample.temperature.graphics { graphicsTemperature.add(value, for: sample.seconds) }
         if sample.isTooHot { wasTooHot = true }
-        if let name = sample.renderer { renderer = name }
     }
 }
 
@@ -52,7 +86,7 @@ struct PerformanceSample: Equatable {
     var memory: Double?
     var temperature = Thermometer.Reading()
     var isTooHot = false
-    /// What draws the game, once that can be told.
+    /// What drew the frames, if that can be told.
     var renderer: String?
 }
 
@@ -65,6 +99,8 @@ struct LivePerformance: Equatable {
     var memory: Double?
     var temperature = Thermometer.Reading()
     var isTooHot = false
+    /// Whether the averages take this in, rather than wait for the player to return to the game.
+    var isCounting = true
     /// Whether the game was started with its frame rate in the log, which can't be changed while it runs.
     var logsFrames: Bool
     private var sinceFrames = 0.0
@@ -74,8 +110,9 @@ struct LivePerformance: Equatable {
         self.logsFrames = logsFrames
     }
 
-    mutating func add(_ sample: PerformanceSample) {
-        record.add(sample)
+    mutating func add(_ sample: PerformanceSample, counts: Bool = true) {
+        isCounting = counts
+        if counts { record.add(sample) }
         processor = sample.processor ?? processor
         memory = sample.memory
         temperature = sample.temperature
@@ -101,8 +138,8 @@ actor PerformanceMonitor {
     private var lastSample = ProcessInfo.processInfo.systemUptime
     /// The processor time each program had used, and when it started, since macOS reuses their numbers.
     private var usage: [Int32: (start: UInt64, time: Double)] = [:]
-    /// The program that drew the latest frames.
-    private var drawing: Int32?
+    /// What each program that drew something draws with, or nil when that can't be told.
+    private var renderers: [Int32: String?] = [:]
 
     init(prefix: URL, target: URL?, log: FrameLog?) {
         self.prefix = prefix
@@ -134,10 +171,9 @@ actor PerformanceMonitor {
         usage = current
 
         sample.frames = log?.next()
-        // A launcher can be drawing before the game is.
-        if let process = sample.frames?.process, process != drawing {
-            drawing = process
-            sample.renderer = Self.renderer(loadedAs: Self.files(loadedBy: process))
+        if let process = sample.frames?.process {
+            if !renderers.keys.contains(process) { renderers[process] = Self.renderer(loadedAs: Self.files(loadedBy: process)) }
+            sample.renderer = renderers[process] ?? nil
         }
         sample.temperature = await Thermometer.shared.read()
         sample.isTooHot = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue

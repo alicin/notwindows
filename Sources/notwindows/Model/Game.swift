@@ -33,6 +33,8 @@ struct Game: Codable, Identifiable, Hashable {
     var isMeasured = false
     /// What its last measured session used.
     var lastPerformance: PerformanceRecord?
+    /// The latest proper session with each renderer, to compare them.
+    var rendererResults: [PerformanceRecord] = []
 
     /// Where the game's cover comes from.
     enum CoverChoice: String, Codable {
@@ -84,6 +86,7 @@ struct Game: Codable, Identifiable, Hashable {
         libraryStatus = (try? c.decodeIfPresent(LibraryStatus.self, forKey: .libraryStatus)) ?? .shown
         isMeasured = (try? c.decodeIfPresent(Bool.self, forKey: .isMeasured)) ?? false
         lastPerformance = try? c.decodeIfPresent(PerformanceRecord.self, forKey: .lastPerformance)
+        rendererResults = (try? c.decodeIfPresent([PerformanceRecord].self, forKey: .rendererResults)) ?? []
     }
 
     /// Whether the game runs the way it did in its last known good session.

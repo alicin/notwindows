@@ -61,6 +61,9 @@ final class GameLibrary {
     var performance: [UUID: LivePerformance] = [:]
     @ObservationIgnored var measuring: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var measuringInterval: TimeInterval = 2
+    /// Whether a game is being looked at, which tests can't arrange.
+    @ObservationIgnored var isInFront: (Game) -> Bool = { WineProcesses.isInFront($0.prefixURL) }
+    @ObservationIgnored var isDisplayAsleep = { CGDisplayIsAsleep(CGMainDisplayID()) != 0 }
     /// Prefixes being set up, by path.
     @ObservationIgnored var preparations: [String: Preparation] = [:]
     /// Games held back until Steam has signed in.
@@ -613,7 +616,7 @@ final class GameLibrary {
         update(id) { game in
             game.totalPlaytime += elapsed
             game.lastSession = session
-            if let performance { game.lastPerformance = performance }
+            if let performance { game.keep(performance) }
             // A session that ended in an error doesn't replace a setup that worked. Some games always end that way, so
             // without one it still counts.
             if session.isLong, !session.endedInError || game.knownGood == nil {

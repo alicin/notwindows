@@ -334,7 +334,10 @@ struct GameSettingsPage: View {
     @ViewBuilder
     private var performance: some View {
         let sync = launcher?.settings ?? game.settings
-        if !game.isSteamLauncher { PerformanceCard(gameID: gameID) }
+        if !game.isSteamLauncher {
+            // Only D3DMetal has Direct3D 12.
+            PerformanceCard(gameID: gameID, hasOtherRenderers: !lacksRendererHooks && report?.graphicsAPI != .d3d12 && report?.graphicsAPI != .openGL)
+        }
 
         SettingsCard(title: "Synchronization", symbol: "arrow.triangle.2.circlepath", tint: .green,
                      subtitle: "How Wine coordinates the game's threads",
