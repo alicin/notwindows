@@ -98,6 +98,11 @@ enum SettingsTransfer {
         let detail = result.missingEngine.map { "\($0) isn't installed, so the engine stays as it was" } ?? "From \(shared.game)"
         library.show(Toast(symbol: "square.and.arrow.down", title: "Settings imported", detail: detail), for: game.id)
 
+        if !result.rejected.isEmpty {
+            library.alert = AppAlert(title: "Some settings were left out",
+                                     message: "These could affect files or programs outside the game, so they weren't imported:\n\n\(result.rejected.joined(separator: "\n"))")
+        }
+
         let verbs = result.missingWinetricks
         if !verbs.isEmpty,
            confirm("Install \(verbs.count) Winetricks component\(verbs.count == 1 ? "" : "s")?",

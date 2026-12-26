@@ -24,6 +24,16 @@ struct Game: Codable, Identifiable, Hashable {
     var installDirectory: String?
     var lastSession: PlaySession?
     var knownGood: KnownGoodSetup?
+    var libraryStatus = LibraryStatus.shown
+
+    /// Whether the library lists the game. Its settings and playtime are kept either way.
+    enum LibraryStatus: String, Codable {
+        case shown
+        /// Hidden by the player.
+        case hidden
+        /// No longer installed in Steam, or on a drive that isn't connected.
+        case uninstalled
+    }
 
     init(name: String, executablePath: String = "", settings: GameSettings = GameSettings()) {
         self.name = name
@@ -52,6 +62,7 @@ struct Game: Codable, Identifiable, Hashable {
         installDirectory = try c.decodeIfPresent(String.self, forKey: .installDirectory)
         lastSession = try? c.decodeIfPresent(PlaySession.self, forKey: .lastSession)
         knownGood = try? c.decodeIfPresent(KnownGoodSetup.self, forKey: .knownGood)
+        libraryStatus = (try? c.decodeIfPresent(LibraryStatus.self, forKey: .libraryStatus)) ?? .shown
     }
 
     /// Whether the game runs the way it did in its last known good session.
@@ -94,8 +105,8 @@ struct Game: Codable, Identifiable, Hashable {
     /// An existing file in the install folder, matching each part of `path` (either slash) regardless of case.
     func installFile(_ path: String) -> URL? {
         guard let folder = installFolder else { return nil }
-        let url = Self.resolve(path, in: folder)
-        return url.exists ? url : nil
+        guard let url = Self.resolve(path, in: folder), url.exists else { return nil }
+        return url
     }
 
     /// The prefix user's Documents folder, which Wine links to the Mac's own Documents.
@@ -109,20 +120,25 @@ struct Game: Codable, Identifiable, Hashable {
         return ["Documents", "My Documents"].map { home.appendingPathComponent($0, isDirectory: true) }.first(where: \.exists)
     }
 
-    /// The Mac path of a %DOCUMENTS% or %INSTALLDIR% Windows path, or nil when the folder it starts from is unknown.
+    /// The Mac path of a %DOCUMENTS% or %INSTALLDIR% Windows path. Nil when the folder it starts from is unknown or
+    /// the path leads out of it, by `..` or through a link.
     func path(forWindowsPath path: String) -> URL? {
         for (placeholder, folder) in [("%DOCUMENTS%", documentsFolder), ("%INSTALLDIR%", installFolder)]
         where path.range(of: placeholder, options: [.anchored, .caseInsensitive]) != nil {
             guard let folder else { return nil }
-            return Self.resolve(String(path.dropFirst(placeholder.count)), in: folder)
+            guard let url = Self.resolve(String(path.dropFirst(placeholder.count)), in: folder),
+                  url.resolvingExistingLinks().path.hasPrefix(folder.resolvingExistingLinks().path + "/") else { return nil }
+            return url
         }
         return nil
     }
 
     /// Follows `path` (either slash) from `folder`, matching each existing part regardless of case as Windows does.
-    static func resolve(_ path: String, in folder: URL) -> URL {
+    /// Nil for paths containing `..`.
+    static func resolve(_ path: String, in folder: URL) -> URL? {
         var url = folder
-        for part in path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init) {
+        for part in path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init) where part != "." {
+            guard part != ".." else { return nil }
             let names = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
             url.appendPathComponent(names.first { $0.caseInsensitiveCompare(part) == .orderedSame } ?? part)
         }
@@ -208,5 +224,18 @@ extension GameSettings {
             copy.iniEdits[i].isPending = false
         }
         return copy
+    }
+}
+
+extension URL {
+    /// Resolves links in the part of the path that exists, for files that are yet to be created.
+    func resolvingExistingLinks() -> URL {
+        var existing = standardizedFileURL
+        var rest: [String] = []
+        while !existing.exists, existing.pathComponents.count > 1 {
+            rest.insert(existing.lastPathComponent, at: 0)
+            existing.deleteLastPathComponent()
+        }
+        return rest.reduce(existing.resolvingSymlinksInPath()) { $0.appendingPathComponent($1) }
     }
 }

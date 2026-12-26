@@ -257,7 +257,10 @@ private struct CompactPlayControl: View {
                 .buttonStyle(.plain)
                 .disabled(game.executablePath.isEmpty)
             case .preparing:
-                ProgressView().controlSize(.small)
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Button("Cancel") { library.stop(game.id) }
+                }
             case .running(let since):
                 HStack(spacing: 10) {
                     HStack(spacing: 6) {

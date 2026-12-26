@@ -10,12 +10,13 @@ enum RunState: Equatable {
     var isRunning: Bool { if case .running = self { true } else { false } }
 }
 
-struct WinetricksJob {
+struct WinetricksJob: Identifiable {
     enum Status: Equatable {
         case preparing, running, succeeded, cancelled
         case failed(Int32)
     }
 
+    let id = UUID()
     let verbs: [String]
     let log: URL
     var status: Status
@@ -40,14 +41,24 @@ final class GameLibrary {
     private(set) var backdrops: [UUID: NSImage] = [:]
     private(set) var toast: (toast: Toast, gameID: UUID?)?
     private(set) var candidates: [UUID: [ExecutableScanner.Candidate]] = [:]
-    private(set) var winetricksJobs: [UUID: WinetricksJob] = [:]
+    var winetricksJobs: [UUID: WinetricksJob] = [:]
     private(set) var compatReports: [UUID: CompatReport] = [:]
     var linkHandlers: [LinkHandler] = []
     var linkScanCache: [String: (stamp: Date, protocols: [RegisteredProtocol])] = [:]
     private(set) var compatLoading: Set<UUID> = []
     /// What each game's last log showed, read after it exits or when its page opens.
     private(set) var lastRunReports: [UUID: RunDiagnosis] = [:]
-    private var stopRequests: Set<UUID> = []
+    var stopRequests: Set<UUID> = []
+    /// Who owns each busy game's state, and the task doing the work. See GameLibrary+Running.
+    @ObservationIgnored var activities: [UUID: Activity] = [:]
+    @ObservationIgnored var activityTasks: [UUID: Task<Void, Never>] = [:]
+    /// Prefixes being set up, by path.
+    @ObservationIgnored var preparations: [String: Preparation] = [:]
+    /// Games held back until Steam has signed in.
+    var waitingForSteam: Set<UUID> = []
+    @ObservationIgnored var steamSignInTimeout: TimeInterval = 90
+    /// How long a game gets to close by itself before Stop kills it.
+    @ObservationIgnored var closeGracePeriod: TimeInterval = 5
     var compatSheetGameID: UUID?
     private var knownWinetricksVerbs: Set<String> = []
 
@@ -81,6 +92,7 @@ final class GameLibrary {
         syncAllSteamLibraries(announce: false)
         refreshLinkHandlers()
         startSteamLibraryWatcher()
+        Task { await resumeSessions() }
     }
 
     // MARK: Library
@@ -106,6 +118,9 @@ final class GameLibrary {
         return games.first { $0.id == id }
     }
 
+    /// The games to list: those the player hasn't hidden and Steam still has.
+    var shownGames: [Game] { games.filter { $0.libraryStatus == .shown } }
+
     func state(of id: UUID) -> RunState { states[id] ?? .idle }
 
     func save(_ game: Game) {
@@ -129,27 +144,34 @@ final class GameLibrary {
         save(game)
     }
 
-    func remove(_ game: Game) {
+    /// Moves the game's folder, with its prefix unless others use it, to the Trash. Returns false if it's still there.
+    @discardableResult
+    func remove(_ game: Game) -> Bool {
+        if let user = activeUser(of: game) {
+            alert = AppAlert(title: "\(game.name) is in use", message: "Stop \(user.name) first, then remove \(user.id == game.id ? "it" : game.name).")
+            return false
+        }
         if game.isSteamLauncher {
-            for child in steamGames(of: game.id) { remove(child) }
+            for child in steamGames(of: game.id) where !remove(child) { return false }
         }
         do {
             try handOffPrefix(of: game)
         } catch {
             report("Couldn't keep \(game.name)'s prefix for the games that share it", error)
-            return
+            return false
         }
         do {
             try FileManager.default.trashItem(at: game.directory, resultingItemURL: nil)
         } catch {
             report("Couldn't move \(game.name) to the Trash", error)
-            return
+            return false
         }
         games.removeAll { $0.id == game.id }
         icons[game.id] = nil
         palettes[game.id] = nil
         backdrops[game.id] = nil
         states[game.id] = nil
+        return true
     }
 
     func setIcon(_ image: NSImage?, for id: UUID) {
@@ -191,7 +213,7 @@ final class GameLibrary {
         Task {
             // Smart Setup goes first, so a suggested engine (a 32-bit one, say) is in place when the prefix is made.
             await analyzeCompatibility(id, autoApply: autoApplyCompat)
-            await prepare(id)
+            await prepareInBackground(id)
             syncSteamLibrary(id)
         }
         return game
@@ -205,25 +227,7 @@ final class GameLibrary {
         let game = created
         save(game)
         if let image = PEIconExtractor.image(fromExecutableAt: setup) { setIcon(image, for: game.id) }
-        Task {
-            guard await prepare(game.id), let session = session(for: game.id) else { return }
-            states[game.id] = .preparing("Running installer…")
-            let started = Date()
-            do {
-                _ = try await session.run(executable: setup, log: game.lastLogURL)
-                // With another game running in the prefix the Wine server never goes idle, so trust the installer's
-                // own process to last until it's done.
-                if !prefixMates(of: game).contains(where: { state(of: $0.id).isBusy }) {
-                    states[game.id] = .preparing("Waiting for installer to finish…")
-                    await session.waitUntilIdle()
-                }
-            } catch {
-                report("The installer couldn't start", error)
-            }
-            states[game.id] = .idle
-            scanForExecutables(game.id, createdAfter: started)
-            show(Toast(symbol: "checkmark.circle.fill", title: "Installer finished", detail: "Pick \(name)'s executable to finish adding it.", tint: .green), for: game.id)
-        }
+        runInstaller(setup, for: game.id)
         return game
     }
 
@@ -373,7 +377,7 @@ final class GameLibrary {
         let pending = game.settings.iniEdits.filter(\.isPending)
         let files = Dictionary(grouping: pending) { game.path(forWindowsPath: $0.setting.file) }
         for (file, edits) in files {
-            guard let file else { continue }
+            guard let file, edits.allSatisfy({ ImportSafety.allows($0.setting) }) else { continue }
             do {
                 let values = edits.map { (section: $0.setting.section, key: $0.setting.key, value: state.expand($0.setting.value)) }
                 if try IniEditor.apply(values, to: file) { landed.formUnion(edits.map(\.id)) }
@@ -440,146 +444,9 @@ final class GameLibrary {
         return session
     }
 
-    /// Creates the prefix and syncs registry-backed settings. Returns false if something failed.
-    @discardableResult
-    func prepare(_ id: UUID) async -> Bool {
-        guard let session = session(for: id) else { return false }
-        if let is32Bit = session.game.isPrefix32Bit, is32Bit != session.engine.isWin32Only {
-            let engine = session.engine.displayName
-            alert = AppAlert(
-                title: "\(session.game.name)'s prefix doesn't fit its engine",
-                message: is32Bit
-                    ? "The prefix is 32-bit, which \(engine) can't run. Pick a 32-bit engine, or reset the prefix in Advanced settings."
-                    : "\(engine) only runs 32-bit programs, but the prefix is 64-bit. Reset the prefix in Advanced settings to make a 32-bit one, or pick another engine."
-            )
-            return false
-        }
-        let previous = state(of: id)
-        defer { states[id] = previous }
-
-        do {
-            if !session.game.isPrefixInitialized {
-                states[id] = .preparing("Setting up Windows…")
-                try? FileManager.default.removeItem(at: session.game.lastLogURL)
-                try await session.initializePrefix(log: session.game.lastLogURL)
-            }
-            // Keep WineDbg from blocking prefix shutdown on an unhandled background-thread fault.
-            try await session.disableCrashDialogIfNeeded(log: session.game.lastLogURL)
-            let fingerprint = session.game.settings.registryFingerprint
-            // A game still waiting for its executable has no name to scope settings to, and writing them prefix-wide
-            // would overwrite the other games' settings.
-            let canApply = !session.scopesRegistryToApp || session.game.executableURL != nil
-            if canApply, session.game.appliedRegistryFingerprint != fingerprint || session.game.appliedRegistryEngine != session.engine.name {
-                states[id] = .preparing("Applying settings…")
-                try await session.applyRegistry(log: session.game.lastLogURL)
-                update(id) {
-                    $0.appliedRegistryFingerprint = fingerprint
-                    $0.appliedRegistryEngine = session.engine.name
-                }
-            }
-            return true
-        } catch {
-            report("Couldn't prepare \(session.game.name)", error)
-            return false
-        }
-    }
-
-    func play(_ id: UUID) {
-        guard state(of: id) == .idle, let game = game(id) else { return }
-        guard let executable = game.executableURL, executable.exists else {
-            alert = AppAlert(title: "Executable not found", message: "Choose the game's executable in its General settings.")
-            return
-        }
-        states[id] = .preparing(game.isSteamGame ? "Starting Steam…" : "Starting…")
-        Task { await launch(id) }
-    }
-
-    /// Launches a game whose state is already `.preparing`. Returns false if it couldn't start.
-    @discardableResult
-    func launch(_ id: UUID, extraArguments: String = "") async -> Bool {
-        guard let game = game(id), let executable = game.executableURL else {
-            states[id] = .idle
-            return false
-        }
-        if game.isSteamGame {
-            guard await ensureSteamRunning(for: game) else {
-                states[id] = .idle
-                return false
-            }
-            writeSteamAppIDFile(for: game)
-            states[id] = .preparing("Starting…")
-        }
-        guard await prepare(id), var session = session(for: id) else {
-            states[id] = .idle
-            return false
-        }
-        if session.game.isSteamGame { await applySteamInstallScript(for: session.game, session: session) }
-        applyIniEdits(id)
-        if session.game.settings.rosettaX87 && session.engine.capabilities.rosettaX87 {
-            do {
-                try RosettaX87.prepare(session.engine)
-                session.x87Loader = try RosettaX87.install()
-            } catch {
-                states[id] = .idle
-                report("Couldn't set up rosettax87", error)
-                return false
-            }
-        }
-        let log = session.game.lastLogURL
-        try? FileManager.default.removeItem(at: log)
-        writeLogHeader(session, to: log)
-        for folder in ["dxmt", "dxvk"] {
-            try? FileManager.default.createDirectory(at: session.game.cacheDirectory.appendingPathComponent(folder), withIntermediateDirectories: true)
-        }
-
-        do {
-            try WineRosetta.sync(
-                directory: executable.deletingLastPathComponent(),
-                enabled: session.game.settings.wineRosetta,
-                dll: WineRosetta.bundledDLL,
-                d9vk: session.game.settings.direct3D9Backend == .d9vk ? WineRosetta.d9vkDLL(in: session.runtime, settings: session.game.settings) : nil
-            )
-        } catch {
-            states[id] = .idle
-            report("Couldn't set up winerosetta", error)
-            return false
-        }
-
-        let started = Date()
-        let arguments = [session.game.arguments, extraArguments].filter { !$0.isEmpty }.joined(separator: " ")
-        do {
-            _ = try session.launch(executable: executable, arguments: arguments,
-                                   directory: session.game.resolvedWorkingDirectory, log: log) { status in
-                Task { @MainActor in
-                    if let game = self.game(id), game.isSteamGame || !self.prefixMates(of: game).isEmpty {
-                        if let fragment = self.processFragment(for: game) { await self.waitForExit(matching: fragment) }
-                    } else {
-                        await session.waitUntilIdle()
-                    }
-                    self.finishRun(id, started: started, status: status)
-                }
-            }
-            stopRequests.remove(id)
-            states[id] = .running(since: started)
-            update(id) { $0.lastPlayedAt = started }
-            show(Toast(symbol: "play.fill", title: "Launching \(game.name)", detail: game.settings.direct3DBackend.title), for: id)
-            return true
-        } catch {
-            states[id] = .idle
-            report("Couldn't launch \(game.name)", error)
-            return false
-        }
-    }
-
-    private func finishRun(_ id: UUID, started: Date, status: Int32) {
-        guard state(of: id).isRunning else { return }
-        states[id] = .idle
-        let elapsed = Date().timeIntervalSince(started)
-        recordSession(PlaySession(start: started, duration: elapsed, exitCode: status, wasStopped: stopRequests.remove(id) != nil), for: id)
-    }
-
-    func recordSession(_ session: PlaySession, for id: UUID) {
+    func recordSession(_ session: PlaySession, for id: UUID, announce: Bool = true) {
         let elapsed = session.duration
+        if let game = game(id) { try? FileManager.default.removeItem(at: game.heartbeatURL) }
         update(id) { game in
             game.totalPlaytime += elapsed
             game.lastSession = session
@@ -592,7 +459,7 @@ final class GameLibrary {
         }
         Task {
             await diagnoseLastRun(id)
-            guard let game = game(id) else { return }
+            guard announce, let game = game(id) else { return }
             let fixes = lastRunReports[id]?.suggestions.count ?? 0
             if session.isQuickCrash {
                 let detail = fixes > 0 ? "Found \(fixes) possible fix\(fixes == 1 ? "" : "es") in the log" : "See the General tab for what the log shows"
@@ -641,126 +508,6 @@ final class GameLibrary {
     func restoreKnownGood(_ id: UUID) {
         update(id) { game in game.knownGood?.restore(to: &game) }
         applyIniEdits(id)
-    }
-
-    func stop(_ id: UUID) {
-        stopRequests.insert(id)
-        if let game = game(id), game.isSteamGame || prefixMates(of: game).contains(where: { state(of: $0.id).isBusy }) {
-            killProcesses(of: game)
-            return
-        }
-        guard let session = session(for: id) else { return }
-        Task { await session.killAll() }
-    }
-
-    func stopAll() {
-        for (id, state) in states where state.isBusy { stop(id) }
-    }
-
-    var runningCount: Int { states.values.filter(\.isRunning).count }
-
-    func open(_ tool: WineTool, for id: UUID) {
-        Task {
-            guard await prepare(id), let session = session(for: id) else { return }
-            do { try session.open(tool, log: session.game.logsDirectory.appendingPathComponent("tools.log")) }
-            catch { report("Couldn't open \(tool.title)", error) }
-        }
-    }
-
-    /// Runs a one-off program (patch, installer, mod tool) inside the game's prefix.
-    func runInPrefix(_ executable: URL, for id: UUID) {
-        Task {
-            guard await prepare(id), let session = session(for: id) else { return }
-            states[id] = .preparing("Running \(executable.lastPathComponent)…")
-            _ = try? await session.run(executable: executable, log: session.game.logsDirectory.appendingPathComponent("tools.log"))
-            await session.waitUntilIdle()
-            states[id] = .idle
-        }
-    }
-
-    func startWinetricks(_ verbs: [String], force: Bool, unattended: Bool, for id: UUID) {
-        guard !verbs.isEmpty, winetricksJobs[id]?.isRunning != true else { return }
-        let log = game(id)?.logsDirectory.appendingPathComponent("winetricks.log")
-            ?? Paths.tools.appendingPathComponent("winetricks.log")
-        try? FileManager.default.removeItem(at: log)
-        winetricksJobs[id] = WinetricksJob(verbs: verbs, log: log, status: .preparing)
-
-        Task {
-            guard await prepare(id), let session = session(for: id) else {
-                winetricksJobs[id]?.status = .failed(-1)
-                return
-            }
-            let previous = state(of: id)
-            states[id] = .preparing("Winetricks: \(verbs.joined(separator: " "))…")
-            do {
-                let script = try await runtime.winetricksScript()
-                let process = try session.startWinetricks(script: script, verbs: verbs, force: force, unattended: unattended, log: log) { status in
-                    Task { @MainActor in
-                        await session.waitUntilIdle()
-                        self.finishWinetricks(id, status: status, restoring: previous)
-                    }
-                }
-                winetricksJobs[id]?.process = process
-                winetricksJobs[id]?.status = .running
-            } catch {
-                winetricksJobs[id]?.status = .failed(-1)
-                states[id] = previous
-                report("Winetricks failed", error)
-            }
-        }
-    }
-
-    private func finishWinetricks(_ id: UUID, status: Int32, restoring previous: RunState) {
-        guard var job = winetricksJobs[id] else { return }
-        // Verbs like dotnet48 switch the prefix's Windows version; re-apply the game's own settings on next launch.
-        update(id) { $0.appliedRegistryFingerprint = nil }
-        if job.status != .cancelled { job.status = status == 0 ? .succeeded : .failed(status) }
-        job.process = nil
-        winetricksJobs[id] = job
-        if state(of: id).isRunning == false { states[id] = previous.isRunning ? .idle : previous }
-        let name = game(id)?.name ?? "game"
-        switch job.status {
-        case .succeeded:
-            show(Toast(symbol: "checkmark.circle.fill", title: "Winetricks finished", detail: "Installed \(job.verbs.joined(separator: ", ")) into \(name)", tint: .green), for: id)
-        case .failed(let code):
-            show(Toast(symbol: "exclamationmark.triangle.fill", title: "Winetricks failed", detail: "Exit status \(code). Check the log for details.", tint: .orange), for: id)
-        default:
-            break
-        }
-    }
-
-    /// Stops a running winetricks job, including any installer it spawned inside the prefix.
-    func cancelWinetricks(_ id: UUID) {
-        guard let job = winetricksJobs[id], job.isRunning else { return }
-        winetricksJobs[id]?.status = .cancelled
-        job.process?.terminate()
-        if let session = session(for: id) { Task { await session.killAll() } }
-    }
-
-    func clearWinetricksJob(_ id: UUID) {
-        if winetricksJobs[id]?.isRunning != true { winetricksJobs[id] = nil }
-    }
-
-    /// Wipes and recreates a managed prefix. Installed games inside it are lost.
-    func resetPrefix(_ id: UUID) {
-        guard let game = game(id), game.externalPrefixPath == nil else { return }
-        Task {
-            if let session = session(for: id) { await session.killAll() }
-            try? FileManager.default.trashItem(at: game.prefixURL, resultingItemURL: nil)
-            update(id) { $0.appliedRegistryFingerprint = nil }
-            await prepare(id)
-        }
-    }
-
-    private func writeLogHeader(_ session: WineSession, to log: URL) {
-        let env = session.environment
-        let keys = env.keys.sorted().filter { !["HOME", "USER", "LOGNAME", "TMPDIR", "SHELL", "SSH_AUTH_SOCK", "__CF_USER_TEXT_ENCODING"].contains($0) }
-        var header = "notwindows launch \(ISO8601DateFormatter().string(from: Date()))\n"
-        header += "Game: \(session.game.name)\nEngine: \(session.engine.name)\nRuntime: \(session.runtime.name)\n"
-        header += "Executable: \(session.game.executablePath) \(session.game.arguments)\n\n"
-        header += keys.map { "\($0)=\(env[$0] ?? "")" }.joined(separator: "\n") + "\n\n"
-        try? FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? header.write(to: log, atomically: true, encoding: .utf8)
     }
 
     func show(_ toast: Toast, for id: UUID? = nil) {

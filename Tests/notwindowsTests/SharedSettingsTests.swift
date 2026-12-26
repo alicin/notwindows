@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import notwindows
 
+extension LibraryTests {
 @Suite(.serialized)
 @MainActor
 struct SharedSettingsTests {
@@ -72,4 +73,5 @@ struct SharedSettingsTests {
         #expect(result.missingEngine == "Sikarugir 11.0 (rev 1)")
         #expect(result.missingWinetricks == ["d3dcompiler_47"])
     }
+}
 }

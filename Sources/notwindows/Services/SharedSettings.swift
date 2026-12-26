@@ -99,6 +99,8 @@ extension GameLibrary {
         /// The engine the settings asked for, when it isn't installed here.
         var missingEngine: String?
         var missingWinetricks: [String] = []
+        /// What was left out because it could reach outside the game.
+        var rejected: [String] = []
     }
 
     func sharedSettings(of id: UUID, note: String? = nil) -> SharedSettings? {
@@ -111,7 +113,8 @@ extension GameLibrary {
     @discardableResult
     func importSettings(_ shared: SharedSettings, into id: UUID) -> ImportResult {
         guard let game = game(id) else { return ImportResult() }
-        var result = ImportResult()
+        let (shared, rejected) = shared.sanitized()
+        var result = ImportResult(rejected: rejected)
         let engine = shared.engine.flatMap { name in engines.isInstalled(name) ? name : nil }
         if let name = shared.engine, engine == nil, !game.isSteamGame { result.missingEngine = Engine.displayName(for: name) }
         update(id) {

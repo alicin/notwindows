@@ -55,9 +55,39 @@ final class AppNavigation {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var openFiles: (([URL]) -> Void)?
+    var library: GameLibrary?
     private var pending: [URL] = []
+
+    /// Closing the window mustn't end the sessions being timed.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let library, !library.busyGames.isEmpty else { return .terminateNow }
+        let names = library.busyGames.map(\.name)
+        let alert = NSAlert()
+        alert.messageText = names.count == 1 ? "\(names[0]) is still running" : "\(names.count) games are still running"
+        alert.informativeText = "\(names.count == 1 ? "" : names.formatted(.list(type: .and)) + ". ")"
+            + "If you leave \(names.count == 1 ? "it" : "them") running, notwindows picks up again when you next open it. An installation in progress is best left to finish."
+        alert.addButton(withTitle: "Stop and Quit")
+        alert.addButton(withTitle: "Leave Running")
+        alert.addButton(withTitle: "Cancel")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            Task {
+                await library.stopAllBeforeQuitting()
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        case .alertSecondButtonReturn:
+            library.saveHeartbeats()
+            return .terminateNow
+        default:
+            return .terminateCancel
+        }
+    }
 
     func application(_ application: NSApplication, open urls: [URL]) {
         if let openFiles { openFiles(urls) } else { pending += urls }
@@ -96,6 +126,7 @@ struct NotWindowsApp: App {
                 .frame(minWidth: 860, minHeight: 560)
                 .onAppear {
                     appDelegate.openFiles = { urls in navigation.open(urls, into: library) }
+                    appDelegate.library = library
                     appDelegate.flush()
                     #if DEBUG || DEBUG_HOOKS
                     DebugSnapshots.install(library: library, navigation: navigation)

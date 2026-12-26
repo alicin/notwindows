@@ -441,9 +441,19 @@ struct GameSettingsPage: View {
                 }
                 RowDivider()
             }
-            SettingRow(title: "Remove from library", detail: "Moves this game's notwindows settings to the Trash.") {
-                Button("Remove…", role: .destructive) {
-                    RemoveGameConfirmation.present(game: game, library: library) { navigation.selection = .allGames }
+            if game.isSteamGame {
+                SettingRow(title: "Hide from library", detail: "Keeps the game's settings and playtime. Show it again from Steam's own page.") {
+                    Button("Hide") {
+                        library.setHidden(true, for: game.id)
+                        navigation.selection = .allGames
+                    }
+                    .disabled(library.state(of: game.id).isBusy)
+                }
+            } else {
+                SettingRow(title: "Remove from library", detail: "Moves this game's notwindows settings to the Trash.") {
+                    Button("Remove…", role: .destructive) {
+                        RemoveGameConfirmation.present(game: game, library: library) { navigation.selection = .allGames }
+                    }
                 }
             }
         }
@@ -780,7 +790,10 @@ private struct SteamLauncherCard: View {
     let gameID: UUID
 
     var body: some View {
-        let games = library.steamGames(of: gameID)
+        let all = library.steamGames(of: gameID)
+        let games = all.filter { $0.libraryStatus == .shown }
+        let hidden = all.filter { $0.libraryStatus == .hidden }
+        let uninstalled = all.count - games.count - hidden.count
         SettingsCard(title: "Steam Library", symbol: "cloud.fill", tint: .blue,
                      subtitle: games.isEmpty ? "No games yet" : "\(games.count) installed game\(games.count == 1 ? "" : "s")",
                      footer: "Games installed through this Steam appear in your library and the sidebar. Playing one starts Steam in the background, then runs the game with its own settings.") {
@@ -812,6 +825,17 @@ private struct SteamLauncherCard: View {
                     }
                     .buttonStyle(.plain)
                 }
+            }
+            ForEach(hidden) { game in
+                RowDivider()
+                SettingRow(title: game.name, detail: "Hidden from the library") {
+                    Button("Show") { library.setHidden(false, for: game.id) }
+                }
+            }
+            if uninstalled > 0 {
+                RowDivider()
+                SettingRow(title: "\(uninstalled) game\(uninstalled == 1 ? "" : "s") not installed",
+                           detail: "Settings and playtime are kept, and come back when Steam lists the game again.")
             }
         }
     }

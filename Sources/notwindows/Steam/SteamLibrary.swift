@@ -171,6 +171,16 @@ enum SteamLibraryScanner {
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
+    /// Every app with a manifest, whether or not it can be read right now.
+    static func knownAppIDs(in prefix: URL) -> Set<Int> {
+        guard let root = steamRoot(in: prefix) else { return [] }
+        let names = libraryFolders(steamRoot: root, prefix: prefix).flatMap { (try? FileManager.default.contentsOfDirectory(atPath: $0.path)) ?? [] }
+        return Set(names.compactMap { name in
+            guard name.hasPrefix("appmanifest_"), name.hasSuffix(".acf") else { return nil }
+            return Int(name.dropFirst("appmanifest_".count).dropLast(".acf".count))
+        })
+    }
+
     static func parseManifest(_ text: String, steamapps: URL) -> SteamInstalledApp? {
         guard let state = VDF.parse(text)["AppState"],
               let appID = state["appid"]?.string.flatMap(Int.init),

@@ -93,7 +93,7 @@ struct LibraryGridView: View {
     @AppStorage("librarySort") private var sort = LibrarySort.name
 
     private var games: [Game] {
-        var result = library.games
+        var result = library.shownGames
         switch filter {
         case .all: result = sort.sorted(result)
         case .favorites: result = sort.sorted(result.filter(\.isFavorite))
@@ -108,9 +108,9 @@ struct LibraryGridView: View {
 
     /// The game shown in the "Continue playing" banner: whatever is running, else the most recently played.
     private var featured: Game? {
-        guard filter == .all, navigation.searchText.isEmpty, library.games.count > 1 else { return nil }
+        guard filter == .all, navigation.searchText.isEmpty, library.shownGames.count > 1 else { return nil }
         if let running = library.games.first(where: { library.state(of: $0.id).isRunning }) { return running }
-        return library.games.filter { $0.lastPlayedAt != nil && !$0.executablePath.isEmpty }
+        return library.shownGames.filter { $0.lastPlayedAt != nil && !$0.executablePath.isEmpty }
             .max { ($0.lastPlayedAt ?? .distantPast) < ($1.lastPlayedAt ?? .distantPast) }
     }
 
@@ -332,6 +332,11 @@ struct PlayControl: View {
                 .frame(height: 38)
                 .background(.thinMaterial, in: Capsule())
                 .transition(.scale(scale: 0.9).combined(with: .opacity))
+                pill("Cancel") { library.stop(game.id) }
+                if library.waitingForSteam.contains(game.id) {
+                    pill("Open Steam") { library.showSteamWindow(for: game.id) }
+                        .help("Show Steam's window, in case it's asking you to sign in")
+                }
             case .running(let since):
                 Button { library.stop(game.id) } label: {
                     Label("Stop", systemImage: "stop.fill")
@@ -350,6 +355,18 @@ struct PlayControl: View {
             }
         }
         .animation(.spring(response: 0.4, dampingFraction: 0.75), value: state)
+    }
+
+    private func pill(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.callout.weight(.medium))
+                .padding(.horizontal, 16)
+                .frame(height: 38)
+                .background(.thinMaterial, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }
 

@@ -137,7 +137,8 @@ struct WineSession {
     func registryValue(key: String, name: String) async -> String? {
         var env = environment
         env["WINEDEBUG"] = "-all"
-        guard let output = try? await ProcessRunner.output(engine.loader, ["reg", "query", key, "/v", name], environment: env) else { return nil }
+        guard let output = try? await ProcessRunner.output(engine.loader, ["reg", "query", key, "/v", name], environment: env,
+                                                             includesStandardError: false, timeout: 5) else { return nil }
         return Self.registryValue(named: name, in: output)
     }
 
@@ -155,6 +156,16 @@ struct WineSession {
     /// Blocks until every process in the prefix has exited.
     func waitUntilIdle(environment env: [String: String]? = nil) async {
         _ = try? await ProcessRunner.run(engine.wineserver, ["-w"], environment: env ?? environment)
+    }
+
+    /// Asks the game to quit the way closing its window would, without waiting for it.
+    func requestClose() {
+        guard let executable = game.executableURL else { return }
+        var env = environment
+        env["WINEDEBUG"] = "-all"
+        // Closing Steam's window only hides it.
+        let arguments = game.isSteamLauncher ? [executable.path, "-shutdown"] : ["taskkill", "/IM", executable.lastPathComponent]
+        _ = try? ProcessRunner.start(engine.loader, arguments, environment: env)
     }
 
     func killAll() async {

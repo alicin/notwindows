@@ -97,7 +97,7 @@ struct GameHeaderView: View {
                         Section {
                             Button("Open C: Drive", systemImage: "folder") { NSWorkspace.shared.open(game.driveC) }
                             Button("Show Last Log", systemImage: "doc.text.magnifyingglass", action: showLog)
-                            Button("Force Quit All Processes", systemImage: "xmark.octagon") { library.stop(game.id) }
+                            Button("Force Quit All Processes", systemImage: "xmark.octagon") { library.stop(game.id, force: true) }
                         }
                     } label: {
                         Image(systemName: "ellipsis")

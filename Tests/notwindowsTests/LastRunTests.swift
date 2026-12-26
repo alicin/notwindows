@@ -88,6 +88,7 @@ struct SessionTests {
     }
 }
 
+extension LibraryTests {
 @Suite(.serialized)
 @MainActor
 struct LastRunLibraryTests {
@@ -117,4 +118,5 @@ struct LastRunLibraryTests {
         library.restoreKnownGood(game.id)
         #expect(library.game(game.id)?.isKnownGood == true)
     }
+}
 }

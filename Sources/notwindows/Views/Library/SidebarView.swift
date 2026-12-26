@@ -7,8 +7,8 @@ struct SidebarView: View {
 
     private var filteredGames: [Game] {
         let query = navigation.searchText.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else { return library.games }
-        return library.games.filter { $0.name.localizedCaseInsensitiveContains(query) }
+        guard !query.isEmpty else { return library.shownGames }
+        return library.shownGames.filter { $0.name.localizedCaseInsensitiveContains(query) }
     }
 
     /// Running games, most recently started first.
@@ -28,7 +28,7 @@ struct SidebarView: View {
         List(selection: $navigation.selection) {
             Section {
                 SmartListRow(filter: .all, isSelected: navigation.selection == .allGames)
-                    .badge(library.games.count)
+                    .badge(library.shownGames.count)
                     .tag(SidebarItem.allGames)
                 SmartListRow(filter: .favorites, isSelected: navigation.selection == .favorites)
                     .tag(SidebarItem.favorites)
@@ -343,6 +343,19 @@ struct GameContextMenu: View {
             }
         }
         Divider()
+        if game.isSteamGame {
+            // Steam's list would bring a removed game right back.
+            Button("Hide from Library", systemImage: "eye.slash") {
+                library.setHidden(true, for: game.id)
+                if navigation.selection == .game(game.id) { navigation.selection = .allGames }
+            }
+            .disabled(state.isBusy)
+        } else {
+            removeButton
+        }
+    }
+
+    private var removeButton: some View {
         Button("Remove from Library…", systemImage: "trash", role: .destructive) {
             RemoveGameConfirmation.present(game: game, library: library) {
                 if navigation.selection == .game(game.id) { navigation.selection = .allGames }
@@ -354,6 +367,10 @@ struct GameContextMenu: View {
 enum RemoveGameConfirmation {
     @MainActor
     static func present(game: Game, library: GameLibrary, onRemoved: () -> Void) {
+        if let user = library.activeUser(of: game) {
+            library.alert = AppAlert(title: "\(game.name) is in use", message: "Stop \(user.name) first, then remove \(user.id == game.id ? "it" : game.name).")
+            return
+        }
         let alert = NSAlert()
         alert.messageText = "Remove “\(game.name)”?"
         let guests = game.externalPrefixPath == nil ? library.prefixMates(of: game).map(\.name) : []
@@ -366,11 +383,15 @@ enum RemoveGameConfirmation {
         } else {
             alert.informativeText = "This game's notwindows settings will be moved to the Trash. The prefix it runs in is left untouched."
         }
+        let children = game.isSteamLauncher ? library.steamGames(of: game.id).count : 0
+        if children > 0 {
+            alert.informativeText += "\n\nIts \(children) Steam game\(children == 1 ? "" : "s") will leave the library too, with \(children == 1 ? "its" : "their") settings and playtime."
+        }
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        library.remove(game)
+        guard library.remove(game) else { return }
         onRemoved()
     }
 }

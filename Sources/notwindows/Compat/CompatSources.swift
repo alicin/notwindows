@@ -297,7 +297,7 @@ actor CompatSources {
             guard let url = CommunitySetups.rawURL(path),
                   let file = try await fetch(url, cacheName: "community-\(sha).notwindows", maxAge: 10 * 365 * 86_400),
                   let shared = try? SharedSettings.decode(file) else { continue }
-            setups.append(CommunitySetups.Setup(path: path, shared: shared))
+            setups.append(CommunitySetups.Setup(path: path, shared: shared.sanitized().settings))
         }
         return setups
     }

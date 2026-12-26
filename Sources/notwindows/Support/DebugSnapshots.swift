@@ -95,6 +95,14 @@ enum DebugSnapshots {
             library.syncAllSteamLibraries()
         case "settings":
             openSettings?()
+        case "close":
+            NSApp.windows.first { $0.isVisible && $0.frame.width > 300 }?.performClose(nil)
+        case "quit":
+            // From a run loop block, so the main queue stays free to deliver `answer` while the question is open.
+            RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
+        case "answer":
+            // answer:<n> presses the nth button of an open alert, counting from 0.
+            NSApp.stopModal(withCode: .init(1000 + (Int(argument) ?? 0)))
         case "add":
             navigation.addGameMode = argument == "installer" ? .installer : .existing
         case "dismiss":

@@ -80,6 +80,7 @@ struct CommunitySetupTests {
     }
 }
 
+extension LibraryTests {
 @Suite(.serialized)
 @MainActor
 struct CommunityImportTests {
@@ -103,4 +104,5 @@ struct CommunityImportTests {
         #expect(IniEditor.value(in: ini, section: "General", key: "bUseThreadedAI") == "1")
         #expect(library.game(target.id)?.settings.iniEdits.map(\.isPending) == [false])
     }
+}
 }

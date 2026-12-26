@@ -1,28 +1,5 @@
 import AppKit
 
-/// Wine processes as seen by `ps`; their command lines carry Windows paths.
-enum WineProcesses {
-    static func list() async -> [(pid: Int32, command: String)] {
-        guard let output = try? await ProcessRunner.output(URL(fileURLWithPath: "/bin/ps"), ["-axww", "-o", "pid=,command="]) else { return [] }
-        return output.split(whereSeparator: \.isNewline).compactMap { line in
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard let space = trimmed.firstIndex(of: " "), let pid = Int32(trimmed[..<space]) else { return nil }
-            return (pid, String(trimmed[space...]).trimmingCharacters(in: .whitespaces))
-        }
-    }
-
-    /// PIDs whose command line contains `fragment`, written with `/` separators. Processes started from a Mac
-    /// path show `/`, ones Wine spawned itself show `\`, so both forms are checked.
-    static func matching(_ fragment: String) async -> [Int32] {
-        let unix = fragment.lowercased()
-        let windows = unix.replacingOccurrences(of: "/", with: "\\")
-        return await list().filter {
-            let command = $0.command.lowercased()
-            return command.contains(unix) || command.contains(windows)
-        }.map(\.pid)
-    }
-}
-
 extension GameLibrary {
     func launcher(of game: Game) -> Game? { game.launcherID.flatMap { self.game($0) } }
 
@@ -37,35 +14,36 @@ extension GameLibrary {
         guard let launcher = game(launcherID), launcher.isSteamLauncher else { return }
         let prefix = launcher.prefixURL
         Task.detached(priority: .utility) {
-            let apps = SteamLibraryScanner.installedApps(in: prefix).filter(\.isFullyInstalled)
+            // Without Steam's folder, as on a drive that isn't connected, there's nothing to conclude.
+            guard SteamLibraryScanner.steamRoot(in: prefix) != nil else { return }
+            let known = SteamLibraryScanner.knownAppIDs(in: prefix)
+            let apps = SteamLibraryScanner.installedApps(in: prefix)
             let appInfo = SteamAppInfo.file(inPrefix: prefix).map { SteamAppInfo.apps(Set(apps.map(\.appID)), in: $0) } ?? [:]
             let executables = apps.map { app in
                 (app, SteamLibraryScanner.officialExecutable(of: app, appInfo: appInfo[app.appID])
                     ?? SteamLibraryScanner.mainExecutable(in: app.installDirectory, name: app.name))
             }
-            await MainActor.run { self.applySteamScan(executables, launcherID: launcherID, announce: announce) }
+            await MainActor.run { self.applySteamScan(executables, knownAppIDs: known, launcherID: launcherID, announce: announce) }
         }
     }
 
-    private func applySteamScan(_ scan: [(SteamInstalledApp, URL?)], launcherID: UUID, announce: Bool) {
+    /// Adds newly installed games and marks the ones Steam no longer lists. Nothing is ever deleted here: an update, a
+    /// manifest being rewritten or an unplugged drive all look like a missing game for a while.
+    func applySteamScan(_ scan: [(SteamInstalledApp, URL?)], knownAppIDs: Set<Int>, launcherID: UUID, announce: Bool) {
         guard let launcher = game(launcherID) else { return }
         let existing = steamGames(of: launcherID)
         var added: [Game] = []
+        var returned: [Game] = []
 
         for (app, executable) in scan {
             if var current = existing.first(where: { $0.steamAppID == app.appID }) {
-                var changed = false
-                if current.installDirectory != app.installDirectory.path {
-                    current.installDirectory = app.installDirectory.path
-                    changed = true
-                }
-                if current.executableURL?.exists != true, let executable {
-                    current.executablePath = executable.path
-                    changed = true
-                }
-                if changed { save(current) }
+                let previous = current
+                current.installDirectory = app.installDirectory.path
+                if current.executableURL?.exists != true, let executable { current.executablePath = executable.path }
+                if current != previous { save(current) }
                 continue
             }
+            guard app.isFullyInstalled else { continue }
             var game = Game(name: app.name, executablePath: executable?.path ?? "")
             game.launcherID = launcherID
             game.steamAppID = app.appID
@@ -82,19 +60,34 @@ extension GameLibrary {
             added.append(game)
         }
 
-        let installedIDs = Set(scan.map(\.0.appID))
-        let removed = existing.filter { $0.steamAppID.map { !installedIDs.contains($0) } ?? false }
-        for game in removed where !state(of: game.id).isBusy { remove(game) }
+        var removed: [Game] = []
+        for game in existing {
+            guard let appID = game.steamAppID else { continue }
+            if knownAppIDs.contains(appID) {
+                guard game.libraryStatus == .uninstalled else { continue }
+                update(game.id) { $0.libraryStatus = .shown }
+                returned.append(game)
+            } else if game.libraryStatus == .shown, !state(of: game.id).isBusy {
+                update(game.id) { $0.libraryStatus = .uninstalled }
+                removed.append(game)
+            }
+        }
 
-        if announce && (!added.isEmpty || !removed.isEmpty) {
+        let new = added + returned
+        if announce && !(new.isEmpty && removed.isEmpty) {
             var parts: [String] = []
-            if !added.isEmpty { parts.append("Added \(added.map(\.name).prefix(3).joined(separator: ", "))\(added.count > 3 ? " and \(added.count - 3) more" : "")") }
-            if !removed.isEmpty { parts.append("removed \(removed.count) uninstalled") }
-            show(Toast(symbol: "cloud.fill", title: "Steam library updated", detail: parts.joined(separator: " · ").capitalizedFirst, tint: .blue), for: added.count == 1 ? added[0].id : nil)
+            if !new.isEmpty { parts.append("Added \(new.map(\.name).prefix(3).joined(separator: ", "))\(new.count > 3 ? " and \(new.count - 3) more" : "")") }
+            if !removed.isEmpty { parts.append("\(removed.count) no longer installed, settings and playtime kept") }
+            show(Toast(symbol: "cloud.fill", title: "Steam library updated", detail: parts.joined(separator: " · ").capitalizedFirst, tint: .blue), for: new.count == 1 ? new[0].id : nil)
         }
         for game in added where game.executableURL != nil {
             Task { await analyzeCompatibility(game.id, autoApply: autoApplyCompat) }
         }
+    }
+
+    /// Takes a game off the library's lists or puts it back, keeping its settings and playtime.
+    func setHidden(_ hidden: Bool, for id: UUID) {
+        update(id) { $0.libraryStatus = hidden ? .hidden : .shown }
     }
 
     func syncAllSteamLibraries(announce: Bool = true) {
@@ -117,36 +110,96 @@ extension GameLibrary {
 
     // MARK: Launching
 
-    /// Starts Steam in the background if it isn't running, and waits for the client to come up.
-    func ensureSteamRunning(for game: Game) async -> Bool {
+    /// Starts Steam in the background if it isn't running, and waits for the client to sign in. Steam's DRM and
+    /// Steamworks refuse to start a game ("Application load error 5:0000065434") before that; from a cold start it
+    /// takes 5–30 seconds. Returns false when the game shouldn't start after all.
+    func ensureSteamRunning(for game: Game, run: Activity) async -> Bool {
         guard let launcher = launcher(of: game) else {
             alert = AppAlert(title: "Steam not found", message: "This game's Steam entry was removed from the library.")
             return false
         }
-        if !state(of: launcher.id).isBusy {
-            states[launcher.id] = .preparing("Starting…")
-            guard await launch(launcher.id, extraArguments: "-silent") else { return false }
-        }
-        guard let session = session(for: launcher.id) else { return false }
-        // Steam's DRM and Steamworks refuse to start a game ("Application load error 5:0000065434") until the client
-        // has signed in, which it records as ActiveUser. From a cold start that takes 10–30 seconds.
-        states[game.id] = .preparing("Waiting for Steam…")
-        for _ in 0..<90 {
-            if let user = await session.registryValue(key: #"HKCU\Software\Valve\Steam\ActiveProcess"#, name: "ActiveUser"),
-               let id = UInt64(user.replacingOccurrences(of: "0x", with: ""), radix: 16), id != 0 {
-                return true
+        alert = nil
+        // Steam gets a launch of its own, so cancelling the game leaves it alone.
+        if state(of: launcher.id) == .idle { startLaunch(launcher.id, extraArguments: "-silent") }
+        waitingForSteam.insert(game.id)
+        defer { if isCurrent(run) { waitingForSteam.remove(game.id) } }
+        progress(run, "Waiting for Steam…")
+
+        var deadline = Date().addingTimeInterval(steamSignInTimeout)
+        var nextQuery = Date.distantPast
+        var wasRunning = false
+        while Date() < deadline {
+            guard isCurrent(run) else { return false }
+            switch state(of: launcher.id) {
+            case .idle:
+                // A launch that failed has already said why.
+                if alert == nil { reportSteamClosed(before: game) }
+                return false
+            case .preparing:
+                // Setting up its prefix doesn't count towards signing in.
+                deadline = Date().addingTimeInterval(steamSignInTimeout)
+            case .running(let since):
+                let prefix = launcher.prefixURL
+                let status = await Task.detached { SteamSignIn.status(since: since, prefix: prefix) }.value
+                if status == true { return isCurrent(run) && stillRunning(launcher, before: game) }
+                // Offline mode never logs on, and a long-running client's log may have moved on. The registry knows
+                // then, but asking it starts a Wine program, so a client that has just started gets a moment first.
+                if !wasRunning {
+                    wasRunning = true
+                    nextQuery = Date().addingTimeInterval(-since.timeIntervalSinceNow < 15 ? 5 : 0)
+                }
+                if Date() >= nextQuery, let session = session(for: launcher.id) {
+                    let user = await session.registryValue(key: #"HKCU\Software\Valve\Steam\ActiveProcess"#, name: "ActiveUser")
+                    if let user, let id = UInt64(user.replacingOccurrences(of: "0x", with: ""), radix: 16), id != 0 {
+                        return isCurrent(run) && stillRunning(launcher, before: game)
+                    }
+                    nextQuery = Date().addingTimeInterval(5)
+                }
             }
-            guard state(of: launcher.id).isBusy else { return false }
-            try? await Task.sleep(for: .seconds(1))
+            try? await Task.sleep(for: .milliseconds(500))
         }
+        guard isCurrent(run) else { return false }
         alert = AppAlert(title: "Steam isn't signed in",
                          message: "\(game.name) needs Steam to be signed in before it starts. Sign in to Steam, then press Play again.")
         return false
     }
 
+    /// The sign-in checks take a moment, in which Steam can be stopped.
+    private func stillRunning(_ launcher: Game, before game: Game) -> Bool {
+        if state(of: launcher.id).isRunning { return true }
+        reportSteamClosed(before: game)
+        return false
+    }
+
+    func reportSteamClosed(before game: Game) {
+        alert = AppAlert(title: "Steam was closed", message: "\(game.name) needs Steam to start.")
+    }
+
+    /// Brings up the client's window, where a sign-in prompt may be waiting: games start it hidden.
+    func showSteamWindow(for id: UUID) {
+        guard let launcher = game(id).flatMap(launcher), state(of: launcher.id).isRunning,
+              let session = session(for: launcher.id), let steam = launcher.executableURL else { return }
+        do {
+            try ProcessRunner.start(session.engine.loader, [steam.path, "steam://open/main"], environment: session.environment,
+                                    directory: steam.deletingLastPathComponent(), log: launcher.logsDirectory.appendingPathComponent("tools.log"))
+        } catch {
+            report("Couldn't open Steam", error)
+        }
+    }
+
+    /// Forgets the user a killed Steam left signed in, so only this run's sign-in counts.
+    func clearStaleSteamSignIn(_ session: WineSession) async {
+        let prefix = session.game.prefixURL
+        let isStale = await Task.detached { SteamSignIn.hasStaleUser(prefix: prefix) }.value
+        // A client already running here, started some other way, really is signed in.
+        guard isStale, let steam = session.game.executableURL,
+              await WineProcesses.running(in: prefix, from: steam).isEmpty else { return }
+        try? await session.importRegistry(SteamSignIn.clearedUser, log: session.game.logsDirectory.appendingPathComponent("tools.log"))
+    }
+
     /// Does what Steam does before it first starts a game: its installscript.vdf's registry keys and redistributables.
     /// Bethesda's launchers, for one, say the game isn't installed without the key.
-    func applySteamInstallScript(for game: Game, session: WineSession) async {
+    func applySteamInstallScript(for game: Game, session: WineSession, run: Activity) async {
         let appInfo = game.steamAppID.flatMap { id in SteamAppInfo.file(inPrefix: game.prefixURL).flatMap { SteamAppInfo.apps([id], in: $0)[id] } }
         guard let folder = game.installDirectory.map({ URL(fileURLWithPath: $0, isDirectory: true) }),
               let file = appInfo.flatMap(SteamAppInfo.installScript).flatMap(game.installFile) ?? SteamInstallScript.find(in: folder),
@@ -160,11 +213,13 @@ extension GameLibrary {
             do { try await session.importRegistry(script.registryDocument, log: log) } catch { report("Couldn't apply \(game.name)'s Steam setup", error) }
         }
         for process in script.processes {
+            guard isCurrent(run) else { return }
             if await session.registryValue(key: process.hasRunKey, name: process.name) == "0x1" { continue }
-            states[game.id] = .preparing("Running first-time setup…")
-            for command in process.commands where FileManager.default.fileExists(atPath: command.executable) {
+            progress(run, "Running first-time setup…")
+            for command in process.commands where isCurrent(run) && FileManager.default.fileExists(atPath: command.executable) {
                 _ = try? await session.run(executable: URL(fileURLWithPath: command.executable), arguments: command.arguments, log: log)
             }
+            guard isCurrent(run) else { return }
             try? await session.importRegistry(SteamInstallScript.doneDocument(for: process), log: log)
         }
     }
