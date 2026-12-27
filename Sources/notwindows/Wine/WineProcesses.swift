@@ -83,14 +83,19 @@ enum WineProcesses {
         guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return nil }
         // Leaves out nearly all of the Mac's processes before reading their arguments, which takes much longer.
         let program = String(cString: path)
-        guard isOurs(program, roots: roots) else { return nil }
+        guard isTemporaryLoader(program) || isOurs(program, roots: roots) else { return nil }
         var name = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
         guard sysctl(&name, 3, nil, &size, nil, 0) == 0, size > 4 else { return nil }
         var buffer = [UInt8](repeating: 0, count: size)
         guard sysctl(&name, 3, &buffer, &size, nil, 0) == 0, size > 4 else { return nil }
-        return parse(Array(buffer[..<size]), pid: pid, program: program)
+        guard let process = parse(Array(buffer[..<size]), pid: pid, program: program), isOurs(process.program, roots: roots) else { return nil }
+        return process
     }
+
+    /// CrossOver 23 and 24 give each Windows program a name of its own by running it from a link to their loader, in a
+    /// temporary folder. The loader's own path is in the environment.
+    private static func isTemporaryLoader(_ program: String) -> Bool { program.contains("/winetemp-") }
 
     /// KERN_PROCARGS2 holds the argument count, the program's path, padding, the arguments and then the environment,
     /// each ending in a zero byte.
@@ -101,8 +106,11 @@ enum WineProcesses {
         while index < bytes.count, bytes[index] == 0 { index += 1 }
         guard index < bytes.count, count >= 0 else { return nil }
         let strings = bytes[index...].split(separator: 0, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }
-        guard let prefix = strings.dropFirst(count).first(where: { $0.hasPrefix("WINEPREFIX=") }) else { return nil }
-        return WineProcess(pid: pid, program: program, arguments: Array(strings.prefix(count)),
-                           prefix: String(prefix.dropFirst("WINEPREFIX=".count)))
+        func variable(_ name: String) -> String? {
+            strings.dropFirst(count).first { $0.hasPrefix(name + "=") }.map { String($0.dropFirst(name.count + 1)) }
+        }
+        guard let prefix = variable("WINEPREFIX") else { return nil }
+        return WineProcess(pid: pid, program: isTemporaryLoader(program) ? variable("WINELOADER") ?? program : program,
+                           arguments: Array(strings.prefix(count)), prefix: prefix)
     }
 }

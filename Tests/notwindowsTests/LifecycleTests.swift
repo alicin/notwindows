@@ -444,6 +444,27 @@ extension LibraryTests {
             #expect(!WineProcesses.isOurs("/Applications/Other.app/wswine.bundle/bin/wine", roots: roots))
         }
 
+        /// CrossOver 23 and 24 run programs from links to their loader in a temporary folder.
+        @Test func recognisesEnginesBehindTemporaryLinks() async throws {
+            let folder = try temporaryFolder(), prefix = folder.appendingPathComponent("prefix"), game = prefix.appendingPathComponent("drive_c/Game")
+            let source = try makeFile("wait.c", in: folder, contents: Data("#include <unistd.h>\nint main(void) { sleep(20); }".utf8))
+            let link = try makeFile("winetemp-1-2-3-0/Game.exe", in: folder)
+            _ = try await ProcessRunner.output(URL(fileURLWithPath: "/usr/bin/clang"), ["-o", link.path, source.path])
+            func start(_ loader: String) throws -> Process {
+                let process = Process()
+                process.executableURL = link
+                process.arguments = [#"C:\Game\Game.exe"#]
+                process.environment = ["WINEPREFIX": prefix.path, "WINELOADER": loader]
+                try process.run()
+                return process
+            }
+            // The second one runs in the same prefix, but with another app's engine.
+            let ours = try start(Paths.engines.path + "/Fake/wswine.bundle/lib/wine/../../bin/wine"), other = try start("/Applications/Other.app/bin/wine")
+            defer { ours.terminate(); other.terminate() }
+            #expect(await fake.wait { ours.isRunning && other.isRunning })
+            #expect(await WineProcesses.running(in: prefix, from: game).map(\.pid) == [ours.processIdentifier])
+        }
+
         // MARK: Steam
 
         @Test func startsOnceSteamHasSignedIn() async throws {
