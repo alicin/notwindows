@@ -68,6 +68,19 @@ struct FakeWine {
         return game
     }
 
+    /// A real process that macOS reports the way it does a Windows program on CrossOver 24.
+    func startProgram(_ path: String, in prefix: URL, loader: String = Paths.engines.path + "/Fake/wswine.bundle/lib/wine/../../bin/wine") async throws -> Process {
+        let folder = try temporaryFolder()
+        let source = try makeFile("wait.c", in: folder, contents: Data("#include <unistd.h>\nint main(void) { sleep(20); }".utf8))
+        let process = Process()
+        process.executableURL = try makeFile("winetemp-1-2-3-0/Program.exe", in: folder)
+        _ = try await ProcessRunner.output(URL(fileURLWithPath: "/usr/bin/clang"), ["-o", process.executableURL!.path, source.path])
+        process.arguments = [path]
+        process.environment = ["WINEPREFIX": prefix.path, "WINELOADER": loader]
+        try process.run()
+        return process
+    }
+
     func addSteam() throws -> (steam: Game, game: Game) {
         var steam = Game(name: "Steam")
         try makeFile("system.reg", in: steam.prefixURL, contents: Data("#arch=win64\n".utf8))
@@ -446,20 +459,10 @@ extension LibraryTests {
 
         /// CrossOver 23 and 24 run programs from links to their loader in a temporary folder.
         @Test func recognisesEnginesBehindTemporaryLinks() async throws {
-            let folder = try temporaryFolder(), prefix = folder.appendingPathComponent("prefix"), game = prefix.appendingPathComponent("drive_c/Game")
-            let source = try makeFile("wait.c", in: folder, contents: Data("#include <unistd.h>\nint main(void) { sleep(20); }".utf8))
-            let link = try makeFile("winetemp-1-2-3-0/Game.exe", in: folder)
-            _ = try await ProcessRunner.output(URL(fileURLWithPath: "/usr/bin/clang"), ["-o", link.path, source.path])
-            func start(_ loader: String) throws -> Process {
-                let process = Process()
-                process.executableURL = link
-                process.arguments = [#"C:\Game\Game.exe"#]
-                process.environment = ["WINEPREFIX": prefix.path, "WINELOADER": loader]
-                try process.run()
-                return process
-            }
-            // The second one runs in the same prefix, but with another app's engine.
-            let ours = try start(Paths.engines.path + "/Fake/wswine.bundle/lib/wine/../../bin/wine"), other = try start("/Applications/Other.app/bin/wine")
+            let prefix = try temporaryFolder().appendingPathComponent("prefix"), game = prefix.appendingPathComponent("drive_c/Game")
+            let ours = try await fake.startProgram(#"C:\Game\Game.exe"#, in: prefix)
+            // In the same prefix, but with another app's engine.
+            let other = try await fake.startProgram(#"C:\Game\Game.exe"#, in: prefix, loader: "/Applications/Other.app/bin/wine")
             defer { ours.terminate(); other.terminate() }
             #expect(await fake.wait { ours.isRunning && other.isRunning })
             #expect(await WineProcesses.running(in: prefix, from: game).map(\.pid) == [ours.processIdentifier])
@@ -489,6 +492,10 @@ extension LibraryTests {
             library.play(game.id)
             #expect(await fake.wait { isRunning(steam) })
             #expect(await fake.wait { fake.calls(steam).contains { $0.hasSuffix("Steam.exe -silent -no-cef-sandbox") } })
+            // Its processes are gone, but notwindows waits a little to be sure.
+            #expect(await !library.isSteamHidden(steam.id))
+            let client = try await fake.startProgram(#"C:\Program Files (x86)\Steam\Steam.exe"#, in: steam.prefixURL)
+            defer { client.terminate() }
             #expect(await library.isSteamHidden(steam.id))
             let saved = try JSONDecoder().decode(SessionHeartbeat.self, from: Data(contentsOf: steam.heartbeatURL))
             #expect(saved.startedHidden == true)
@@ -504,7 +511,11 @@ extension LibraryTests {
             #expect(await !library.isSteamHidden(steam.id))
             library.heartbeats[steam.id]?.start -= 30
             #expect(await library.isSteamHidden(steam.id))
-            library.stop(steam.id, force: true)
+            library.stop(steam.id)
+            // Its window closes before it does.
+            #expect(isRunning(steam))
+            #expect(await !library.isSteamHidden(steam.id))
+            client.terminate()
             #expect(await fake.wait { isIdle(steam) })
         }
 

@@ -18,6 +18,7 @@ struct GameHeaderView: View {
     @State private var revealStart: Date?
     /// Steam is running for a game, with no window to reach it by.
     @State private var isSteamHidden = false
+    private var canSteamBeHidden: Bool { game.isSteamLauncher && library.state(of: game.id).isRunning && !library.stopRequests.contains(game.id) }
 
     var body: some View {
         let state = library.state(of: game.id)
@@ -149,9 +150,9 @@ struct GameHeaderView: View {
             mosaic = icon?.pixelGrid(side: 22)
             revealStart = Date()
         }
-        .task(id: game.isSteamLauncher && state.isRunning ? game.id : nil) {
+        .task(id: canSteamBeHidden ? game.id : nil) {
             isSteamHidden = false
-            guard game.isSteamLauncher, state.isRunning else { return }
+            guard canSteamBeHidden else { return }
             while !Task.isCancelled {
                 // Nobody looks at this while they play, so that's no time to go through the Mac's processes.
                 if NSApp.isActive {

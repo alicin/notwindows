@@ -227,21 +227,21 @@ extension GameLibrary {
         alert = AppAlert(title: "Steam was closed", message: "\(game.name) needs Steam to start.")
     }
 
-    /// Whether Steam is running without a window on screen. One the player just started gets a moment to open its window.
+    /// Whether Steam is running without a window on screen. One the player just started gets a moment to open its window,
+    /// and one that is closing or has closed isn't hidden.
     func isSteamHidden(_ launcherID: UUID) async -> Bool {
-        guard state(of: launcherID).isRunning, let heartbeat = heartbeats[launcherID],
+        guard state(of: launcherID).isRunning, !stopRequests.contains(launcherID), let heartbeat = heartbeats[launcherID],
               heartbeat.startedHidden == true || heartbeat.start.timeIntervalSinceNow < -20,
               let launcher = game(launcherID) else { return false }
-        return await steamWindowOwner(launcher) == nil
+        let steam = await steamProcesses(launcher)
+        return !steam.isEmpty && SteamWindow.owner(among: steam) == nil
     }
 
-    /// The process with a window of the client on screen.
-    private func steamWindowOwner(_ launcher: Game) async -> Int32? {
-        guard let folder = processTarget(for: launcher) else { return nil }
+    private func steamProcesses(_ launcher: Game) async -> Set<Int32> {
+        guard let folder = processTarget(for: launcher) else { return [] }
         // The games are inside Steam's folder, but their windows aren't Steam's.
         let games = folder.appendingPathComponent("steamapps", isDirectory: true)
-        let steam = await WineProcesses.running(in: launcher.prefixURL, from: folder).filter { !$0.runs(from: games) }
-        return SteamWindow.owner(among: Set(steam.map(\.pid)))
+        return Set(await WineProcesses.running(in: launcher.prefixURL, from: folder).filter { !$0.runs(from: games) }.map(\.pid))
     }
 
     /// Brings up the client's window.
@@ -252,7 +252,7 @@ extension GameLibrary {
             // macOS opens it behind notwindows' own window, unless notwindows lets it go in front.
             let deadline = Date().addingTimeInterval(10)
             while Date() < deadline, NSApp.isActive {
-                if let owner = await steamWindowOwner(launcher) {
+                if let owner = SteamWindow.owner(among: await steamProcesses(launcher)) {
                     NSRunningApplication(processIdentifier: owner)?.activate(from: .current)
                     return
                 }
