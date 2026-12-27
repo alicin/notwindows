@@ -2,13 +2,13 @@ import Foundation
 import Testing
 @testable import notwindows
 
-/// Writes appinfo.vdf files the way the Steam client does.
+/// Writes appinfo.vdf files, and the smaller ones that replaced it, the way the Steam client does.
 enum TestAppInfo {
     static func build(magic: UInt32, apps: [(id: UInt32, info: VDF.Value)]) -> Data {
         var strings: [String] = []
         func le<T: FixedWidthInteger>(_ value: T) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
         func key(_ name: String) -> Data {
-            guard magic == 0x0756_4429 else { return Data(name.utf8) + Data([0]) }
+            guard magic >= 0x0756_4429 else { return Data(name.utf8) + Data([0]) }
             if let index = strings.firstIndex(of: name) { return le(UInt32(index)) }
             strings.append(name)
             return le(UInt32(strings.count - 1))
@@ -25,6 +25,17 @@ enum TestAppInfo {
             return data + Data([0x08])
         }
         var body = Data()
+        if magic == 0x0756_442A {
+            var rows = Data()
+            for app in apps {
+                let entry = Data(count: 20) + object([("appinfo", app.info)])
+                rows += le(app.id) + le(UInt32(body.count)) + le(UInt32(entry.count)) + Data(count: 68)
+                body += entry
+            }
+            let names = strings.reduce(Data()) { $0 + Data($1.utf8) + Data([0]) }
+            let header = [magic, 1, 0, 256, UInt32(apps.count), UInt32(rows.count), UInt32(strings.count), UInt32(names.count), UInt32(body.count)]
+            return header.reduce(Data()) { $0 + le($1) } + Data(count: 8) + rows + names + body
+        }
         for app in apps {
             let kv = object([("appinfo", app.info)])
             let header = Data(count: magic >= 0x0756_4428 ? 60 : 40)
@@ -51,7 +62,7 @@ enum TestAppInfo {
 }
 
 struct SteamAppInfoTests {
-    @Test(arguments: [UInt32(0x0756_4427), 0x0756_4428, 0x0756_4429])
+    @Test(arguments: [UInt32(0x0756_4427), 0x0756_4428, 0x0756_4429, 0x0756_442A])
     func readsLaunchOptionsAndInstallScripts(magic: UInt32) throws {
         let other: VDF.Value = .object([("appid", .string("7")), ("common", .object([("name", .string("Steam Client"))]))])
         let data = TestAppInfo.build(magic: magic, apps: [(7, other), (22380, TestAppInfo.newVegas)])
@@ -61,6 +72,39 @@ struct SteamAppInfoTests {
         #expect(SteamAppInfo.launchOptions(app) == [.init(executable: "FalloutNVLauncher.exe", arguments: "", description: nil, betaKey: nil, osList: nil)])
         #expect(SteamAppInfo.installScript(app) == "InstallScript.vdf")
         #expect(SteamAppInfo.parse(Data("not appinfo".utf8), ids: [22380]).isEmpty)
+    }
+
+    @Test func findsAppsInWhicheverFilesSteamHas() throws {
+        let prefix = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: prefix) }
+        let cache = "drive_c/Program Files (x86)/Steam/appcache/"
+        func write(_ file: String, _ magic: UInt32, _ names: [UInt32: String]) throws {
+            let apps = names.sorted { $0.key < $1.key }.map { (id: $0.key, info: VDF.Value.object([("common", .object([("name", .string($0.value))]))])) }
+            try makeFile(cache + file, in: prefix, contents: TestAppInfo.build(magic: magic, apps: apps))
+        }
+        func names(_ ids: Set<Int>) -> [Int: String] { SteamAppInfo.apps(ids, inPrefix: prefix).compactMapValues { $0["common"]?["name"]?.string } }
+        #expect(names([1]).isEmpty)
+        try makeFile("drive_c/Program Files (x86)/Steam/Steam.exe", in: prefix)
+        #expect(names([1]).isEmpty)
+
+        try write("appinfo.vdf", 0x0756_4429, [1: "Old", 2: "Gone"])
+        #expect(names([1, 2]) == [1: "Old", 2: "Gone"])
+
+        // An updated client doesn't touch the old file any more.
+        try write("appinfo/appinfo_00.vdf", 0x0756_442A, [1: "One", 300: "Three hundred"])
+        try write("appinfo/appinfo_ff.vdf", 0x0756_442A, [5: "Five"])
+        try write("appinfo/appinfo_01.vdf", 0x0756_442A, [:])
+        #expect(names([1, 2, 5]) == [1: "One", 5: "Five"])
+        #expect(names([300]) == [300: "Three hundred"])
+
+        // One that's still being written doesn't hide the others, and is read once it's done.
+        let whole = TestAppInfo.build(magic: 0x0756_442A, apps: [(9, .object([("common", .object([("name", .string("Nine"))]))]))])
+        for length in [3, 30, 50, whole.count - 1] {
+            try makeFile(cache + "appinfo/appinfo_02.vdf", in: prefix, contents: whole.prefix(length))
+            #expect(names([5, 9]) == [5: "Five"])
+        }
+        try makeFile(cache + "appinfo/appinfo_02.vdf", in: prefix, contents: whole)
+        #expect(names([5, 9]) == [5: "Five", 9: "Nine"])
     }
 
     @Test func suggestsSteamsExecutableAndArguments() throws {

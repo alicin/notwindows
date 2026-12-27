@@ -1,7 +1,8 @@
 import Foundation
 
-/// The Windows Steam client's appinfo.vdf cache: what Steam knows about every app it has seen, including the launch
-/// options and install script it uses, in binary KeyValues.
+/// The Windows Steam client's app info cache: what Steam knows about every app it has seen, including the launch
+/// options and install script it uses, in binary KeyValues. The client of December 2026 split what was one appinfo.vdf
+/// over 256 files.
 enum SteamAppInfo {
     struct LaunchOption: Equatable {
         /// Relative to the install folder, with Windows separators.
@@ -15,8 +16,12 @@ enum SteamAppInfo {
         var isForWindows: Bool { osList.map { $0.isEmpty || $0.lowercased().contains("windows") } ?? true }
     }
 
-    static func file(inPrefix prefix: URL) -> URL? {
-        SteamLibraryScanner.steamRoot(in: prefix).map { $0.appendingPathComponent("appcache/appinfo.vdf") }.flatMap { $0.exists ? $0 : nil }
+    /// The split files, or else the appinfo.vdf of an older client. One left next to them is out of date.
+    private static func files(inPrefix prefix: URL) -> [URL] {
+        guard let cache = SteamLibraryScanner.steamRoot(in: prefix)?.appendingPathComponent("appcache", isDirectory: true) else { return [] }
+        let split = ((try? FileManager.default.contentsOfDirectory(at: cache.appendingPathComponent("appinfo", isDirectory: true), includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix("appinfo_") && $0.pathExtension == "vdf" }
+        return split.isEmpty ? [cache.appendingPathComponent("appinfo.vdf")] : split
     }
 
     /// The default launch options, in Steam's order, for Windows and the default branch.
@@ -37,7 +42,17 @@ enum SteamAppInfo {
     nonisolated(unsafe) private static var cache: [String: (modified: Date, apps: [Int: VDF.Value])] = [:]
 
     /// The `appinfo` sections of the requested apps, as Steam last downloaded them.
-    static func apps(_ ids: Set<Int>, in file: URL) -> [Int: VDF.Value] {
+    static func apps(_ ids: Set<Int>, inPrefix prefix: URL) -> [Int: VDF.Value] {
+        guard !ids.isEmpty else { return [:] }
+        var found: [Int: VDF.Value] = [:]
+        // The split files aren't sorted by app ID, so any of them can have an app.
+        for file in files(inPrefix: prefix) where found.count < ids.count {
+            found.merge(apps(ids.subtracting(found.keys), in: file)) { first, _ in first }
+        }
+        return found
+    }
+
+    private static func apps(_ ids: Set<Int>, in file: URL) -> [Int: VDF.Value] {
         let modified = (try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date) ?? .distantPast
         lock.lock()
         let cached = cache[file.path].flatMap { $0.modified == modified ? $0.apps : nil } ?? [:]
@@ -52,22 +67,17 @@ enum SteamAppInfo {
         return found.filter { ids.contains($0.key) }
     }
 
-    /// Parses the apps in `ids` out of appinfo.vdf. Format 27 has one SHA-1 per entry, 28 a second one for the binary
-    /// data, and 29 moves every key name into a string table at the end of the file.
+    /// Parses the apps in `ids` out of one file. Format 27 has one SHA-1 per entry, 28 a second one for the binary data,
+    /// 29 moves every key name into a string table at the end of the file, and 2A is the split one.
     static func parse(_ data: Data, ids: Set<Int>) -> [Int: VDF.Value] {
         var reader = BinaryReader(data: data)
-        guard let magic = reader.u32(), [0x0756_4427, 0x0756_4428, 0x0756_4429].contains(magic), reader.u32() != nil else { return [:] }
+        guard let magic = reader.u32(), (0x0756_4427...0x0756_442A).contains(magic), reader.u32() != nil else { return [:] }
+        if magic == 0x0756_442A { return parseSplit(data, ids: ids) }
         var strings: [String]?
         if magic == 0x0756_4429 {
             guard let offset = reader.u64() else { return [:] }
             var table = BinaryReader(data: data, offset: Int(offset))
-            guard let count = table.u32() else { return [:] }
-            var names: [String] = []
-            names.reserveCapacity(Int(count))
-            for _ in 0..<count {
-                guard let name = table.cString() else { return [:] }
-                names.append(name)
-            }
+            guard let count = table.u32(), let names = table.cStrings(count) else { return [:] }
             strings = names
         }
         let headerSize = magic >= 0x0756_4428 ? 60 : 40
@@ -76,11 +86,37 @@ enum SteamAppInfo {
             let end = reader.offset + Int(size)
             if ids.contains(Int(appID)) {
                 var entry = BinaryReader(data: data, offset: reader.offset + headerSize, end: end)
-                if let pairs = entry.object(strings: strings) {
-                    apps[Int(appID)] = VDF.Value.object(pairs)["appinfo"] ?? .object(pairs)
-                }
+                apps[Int(appID)] = entry.app(strings: strings)
             }
             reader.offset = end
+        }
+        return apps
+    }
+
+    /// After a header with the sizes of what follows come a row for each app that says where its data is, the key names,
+    /// and the data, each app's behind a SHA-1.
+    private static func parseSplit(_ data: Data, ids: Set<Int>) -> [Int: VDF.Value] {
+        var header = BinaryReader(data: data, offset: 16)
+        guard let count = header.u32(), let rowsSize = header.u32(), let nameCount = header.u32(), let namesSize = header.u32(),
+              let bodySize = header.u32(), count > 0 else { return [:] }
+        let rows = 44, names = rows + Int(rowsSize), body = names + Int(namesSize)
+        let rowSize = Int(rowsSize) / Int(count)
+        // Shorter than it says while Steam is still writing it.
+        guard rowSize >= 12, body + Int(bodySize) <= data.count else { return [:] }
+        var strings: [String]?
+        var apps: [Int: VDF.Value] = [:]
+        for index in 0..<Int(count) {
+            var row = BinaryReader(data: data, offset: rows + index * rowSize, end: names)
+            guard let appID = row.u32(), let offset = row.u32(), let size = row.u32() else { break }
+            guard ids.contains(Int(appID)) else { continue }
+            if strings == nil {
+                var table = BinaryReader(data: data, offset: names, end: body)
+                guard let read = table.cStrings(nameCount) else { return [:] }
+                strings = read
+            }
+            let start = body + Int(offset)
+            var entry = BinaryReader(data: data, offset: start + 20, end: start + Int(size))
+            apps[Int(appID)] = entry.app(strings: strings)
         }
         return apps
     }
@@ -113,10 +149,24 @@ enum SteamAppInfo {
             return text
         }
 
+        mutating func cStrings(_ count: UInt32) -> [String]? {
+            var texts: [String] = []
+            for _ in 0..<count {
+                guard let text = cString() else { return nil }
+                texts.append(text)
+            }
+            return texts
+        }
+
         mutating func key(strings: [String]?) -> String? {
             guard let strings else { return cString() }
             guard let index = u32(), Int(index) < strings.count else { return nil }
             return strings[Int(index)]
+        }
+
+        /// An app's data, without the `appinfo` around it.
+        mutating func app(strings: [String]?) -> VDF.Value? {
+            object(strings: strings).map { VDF.Value.object($0)["appinfo"] ?? .object($0) }
         }
 
         /// Binary KeyValues: a type byte, a key, a value; type 8 (or 11) closes the object.

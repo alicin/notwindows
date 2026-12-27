@@ -15,9 +15,9 @@ enum CompatAdvisor {
         return titles.filter { !$0.isEmpty && seen.insert(TitleMatcher.tokens($0).joined(separator: " ")).inserted }
     }
 
-    /// - Parameter appInfoFiles: the appinfo.vdf caches of the library's Windows Steam clients, for official launch options.
+    /// - Parameter steamPrefixes: where the library's Windows Steam clients are, for official launch options.
     static func analyze(game: Game, knownVerbs: Set<String>, preferredMatch: CompatMatch? = nil, supportsRosettaX87: Bool = true,
-                        appInfoFiles: [URL] = []) async -> CompatReport {
+                        steamPrefixes: [URL] = []) async -> CompatReport {
         var report = CompatReport()
         guard let executable = game.executableURL, executable.exists else {
             report.errors.append("The game doesn't have an executable yet.")
@@ -143,7 +143,7 @@ enum CompatAdvisor {
         report.notes += rules.notes
 
         var steam: [CompatSuggestion] = []
-        if let appID, let app = appInfoFiles.lazy.compactMap({ SteamAppInfo.apps([appID], in: $0)[appID] }).first {
+        if let appID, let app = steamPrefixes.lazy.compactMap({ SteamAppInfo.apps([appID], inPrefix: $0)[appID] }).first {
             steam = Self.steamLaunchSuggestions(app, game: game, executable: executable)
         }
 

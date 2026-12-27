@@ -519,6 +519,22 @@ extension LibraryTests {
             #expect(library.steamGames(of: steam.id).count == 1)
         }
 
+        @Test func startsWhatSteamStarts() async throws {
+            let (steam, game) = try fake.addSteam()
+            let root = "drive_c/Program Files (x86)/Steam/"
+            try FileManager.default.removeItem(at: #require(game.executableURL))
+            try makeFile(root + "steamapps/common/racer/bin/start.exe", in: steam.prefixURL)
+            // The likelier one by its name and size.
+            try makeFile(root + "steamapps/common/racer/Racer64.exe", in: steam.prefixURL, contents: Data(count: 3_000_000))
+            try makeFile(root + "steamapps/appmanifest_7.acf", in: steam.prefixURL,
+                         contents: Data(#""AppState" { "appid" "7" "name" "Racer" "installdir" "racer" "StateFlags" "4" }"#.utf8))
+            let info: VDF.Value = .object([("config", .object([("launch", .object([("0", .object([("executable", .string(#"bin\start.exe"#))]))]))]))])
+            try makeFile(root + "appcache/appinfo/appinfo_c3.vdf", in: steam.prefixURL, contents: TestAppInfo.build(magic: 0x0756_442A, apps: [(7, info)]))
+            library.syncSteamLibrary(steam.id, announce: false)
+            #expect(await fake.wait { library.game(game.id)?.executableURL?.exists == true })
+            #expect(library.game(game.id)?.executableURL?.lastPathComponent == "start.exe")
+        }
+
         // MARK: Imports
 
         @Test func importsCantReachOutsideTheGame() throws {

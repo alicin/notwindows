@@ -21,7 +21,7 @@ extension GameLibrary {
             let apps = SteamLibraryScanner.installedApps(in: prefix)
             // Looking for an executable means searching the game's folder, so only for games that have none.
             let wanted = Set(apps.map(\.appID)).filter { current[$0]?.executableURL?.exists != true }
-            let appInfo = wanted.isEmpty ? [:] : SteamAppInfo.file(inPrefix: prefix).map { SteamAppInfo.apps(wanted, in: $0) } ?? [:]
+            let appInfo = SteamAppInfo.apps(wanted, inPrefix: prefix)
             let executables = apps.map { app -> (SteamInstalledApp, URL?) in
                 guard wanted.contains(app.appID) else { return (app, nil) }
                 return (app, SteamLibraryScanner.officialExecutable(of: app, appInfo: appInfo[app.appID])
@@ -257,8 +257,8 @@ extension GameLibrary {
     /// Does what Steam does before it first starts a game: its installscript.vdf's registry keys and redistributables.
     /// Bethesda's launchers, for one, say the game isn't installed without the key.
     func applySteamInstallScript(for game: Game, session: WineSession, run: Activity) async {
-        let appInfo = game.steamAppID.flatMap { id in SteamAppInfo.file(inPrefix: game.prefixURL).flatMap { SteamAppInfo.apps([id], in: $0)[id] } }
-        guard let folder = game.installDirectory.map({ URL(fileURLWithPath: $0, isDirectory: true) }),
+        let appInfo = await Task.detached { game.steamAppID.flatMap { SteamAppInfo.apps([$0], inPrefix: game.prefixURL)[$0] } }.value
+        guard isCurrent(run), let folder = game.installDirectory.map({ URL(fileURLWithPath: $0, isDirectory: true) }),
               let file = appInfo.flatMap(SteamAppInfo.installScript).flatMap(game.installFile) ?? SteamInstallScript.find(in: folder),
               let text = try? String(contentsOf: file, encoding: .utf8),
               let windowsFolder = SteamLibraryScanner.windowsPath(of: folder, prefix: game.prefixURL) else { return }
