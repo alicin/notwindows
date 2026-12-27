@@ -28,12 +28,15 @@ struct SessionHeartbeat: Codable {
     var setup: KnownGoodSetup?
     /// Whether it was launched with its frame rate in the log.
     var logsFrames: Bool?
+    /// Whether it's a Steam that was started for one of its games, without its window.
+    var startedHidden: Bool?
     /// What was measured so far.
     var performance: PerformanceRecord?
 
-    static func starting(at start: Date, setup: KnownGoodSetup?, logsFrames: Bool = false) -> SessionHeartbeat {
+    static func starting(at start: Date, setup: KnownGoodSetup?, logsFrames: Bool = false, startedHidden: Bool = false) -> SessionHeartbeat {
         let awake = ProcessInfo.processInfo.systemUptime
-        return SessionHeartbeat(start: start, lastSeen: start, awakeAtStart: awake, awakeLastSeen: awake, setup: setup, logsFrames: logsFrames)
+        return SessionHeartbeat(start: start, lastSeen: start, awakeAtStart: awake, awakeLastSeen: awake, setup: setup, logsFrames: logsFrames,
+                                startedHidden: startedHidden)
     }
 
     mutating func beat() {
@@ -74,7 +77,6 @@ extension GameLibrary {
         guard let activity, isCurrent(activity) else { return }
         activities[activity.gameID] = nil
         activityTasks[activity.gameID] = nil
-        waitingForSteam.remove(activity.gameID)
         states[activity.gameID] = .idle
     }
 
@@ -189,16 +191,17 @@ extension GameLibrary {
         startLaunch(id, message: game.isSteamGame ? "Starting Steam…" : "Starting…")
     }
 
-    func startLaunch(_ id: UUID, message: String = "Starting…", extraArguments: String = "") {
+    /// `hidden` starts Steam without its window.
+    func startLaunch(_ id: UUID, message: String = "Starting…", hidden: Bool = false) {
         guard let run = begin(id, message) else { return }
         flushEdits()
         activityTasks[id] = Task {
-            if await !launch(run, extraArguments: extraArguments) { end(run) }
+            if await !launch(run, hidden: hidden) { end(run) }
         }
     }
 
     /// Takes a claimed game from preparing to running. Returns false if it couldn't start or was stopped on the way.
-    private func launch(_ run: Activity, extraArguments: String) async -> Bool {
+    private func launch(_ run: Activity, hidden: Bool) async -> Bool {
         let id = run.gameID
         guard let game = game(id), let executable = game.executableURL else { return false }
         if game.isSteamGame {
@@ -253,7 +256,7 @@ extension GameLibrary {
         }
 
         let started = Date()
-        let arguments = [session.game.arguments, extraArguments].filter { !$0.isEmpty }.joined(separator: " ")
+        let arguments = [session.game.arguments, hidden ? "-silent" : ""].filter { !$0.isEmpty }.joined(separator: " ")
         do {
             let waiting = session
             _ = try session.launch(executable: executable, arguments: arguments,
@@ -263,7 +266,7 @@ extension GameLibrary {
                     self.finishRun(run, status: status)
                 }
             }
-            markRunning(run, .starting(at: started, setup: setup, logsFrames: session.logsFrames))
+            markRunning(run, .starting(at: started, setup: setup, logsFrames: session.logsFrames, startedHidden: hidden))
             update(id) { $0.lastPlayedAt = started }
             show(Toast(symbol: "play.fill", title: "Launching \(game.name)", detail: game.settings.direct3DBackend.title), for: id)
             return true

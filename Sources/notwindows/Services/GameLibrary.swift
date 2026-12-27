@@ -66,8 +66,7 @@ final class GameLibrary {
     @ObservationIgnored var isDisplayAsleep = { CGDisplayIsAsleep(CGMainDisplayID()) != 0 }
     /// Prefixes being set up, by path.
     @ObservationIgnored var preparations: [String: Preparation] = [:]
-    /// Games held back until Steam has signed in.
-    var waitingForSteam: Set<UUID> = []
+    /// How long a game waits for Steam to sign in.
     @ObservationIgnored var steamSignInTimeout: TimeInterval = 90
     /// How long a game gets to close by itself before Stop kills it.
     @ObservationIgnored var closeGracePeriod: TimeInterval = 5

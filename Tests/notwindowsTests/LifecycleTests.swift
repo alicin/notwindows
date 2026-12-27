@@ -431,7 +431,7 @@ extension LibraryTests {
             // What used to hang: the first registry query starts a server that outlives it.
             try makeFile("slowserver", in: steam.prefixURL)
             library.play(game.id)
-            #expect(await fake.wait { library.waitingForSteam.contains(game.id) && isRunning(steam) })
+            #expect(await fake.wait { library.state(of: game.id) == .preparing("Waiting for Steam…") && isRunning(steam) })
             try await Task.sleep(for: .milliseconds(700))
             #expect(!isRunning(game))
             try fake.logOn(steam)
@@ -439,6 +439,27 @@ extension LibraryTests {
             #expect(library.alert == nil)
             library.stop(steam.id, force: true)
             #expect(await fake.wait(12) { isIdle(steam) && isIdle(game) })
+        }
+
+        @Test func onlyASteamStartedForAGameIsHidden() async throws {
+            let (steam, game) = try fake.addSteam()
+            #expect(await !library.isSteamHidden(steam.id))
+            library.play(game.id)
+            #expect(await fake.wait { isRunning(steam) })
+            #expect(fake.calls(steam).contains { $0.contains("-silent") })
+            #expect(await library.isSteamHidden(steam.id))
+            let saved = try JSONDecoder().decode(SessionHeartbeat.self, from: Data(contentsOf: steam.heartbeatURL))
+            #expect(saved.startedHidden == true)
+            library.stop(game.id)
+            #expect(await library.isSteamHidden(steam.id))
+            library.stop(steam.id, force: true)
+            #expect(await fake.wait { isIdle(steam) })
+            #expect(await !library.isSteamHidden(steam.id))
+            library.play(steam.id)
+            #expect(await fake.wait { isRunning(steam) })
+            #expect(await !library.isSteamHidden(steam.id))
+            library.stop(steam.id, force: true)
+            #expect(await fake.wait { isIdle(steam) })
         }
 
         @Test func closingSteamCancelsTheWaitingGame() async throws {

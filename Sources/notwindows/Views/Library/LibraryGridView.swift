@@ -471,11 +471,7 @@ struct PlayControl: View {
                 .frame(height: 38)
                 .background(.thinMaterial, in: Capsule())
                 .transition(.scale(scale: 0.9).combined(with: .opacity))
-                pill("Cancel") { library.stop(game.id) }
-                if library.waitingForSteam.contains(game.id) {
-                    pill("Open Steam") { library.showSteamWindow(for: game.id) }
-                        .help("Show Steam's window, in case it's asking you to sign in")
-                }
+                PillButton(title: "Cancel") { library.stop(game.id) }
             case .running(let since):
                 Button { library.stop(game.id) } label: {
                     Label("Stop", systemImage: "stop.fill")
@@ -495,8 +491,14 @@ struct PlayControl: View {
         }
         .animation(.spring(response: 0.4, dampingFraction: 0.75), value: state)
     }
+}
 
-    private func pill(_ title: String, action: @escaping () -> Void) -> some View {
+/// A quiet button next to Play.
+struct PillButton: View {
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
         Button(action: action) {
             Text(title)
                 .font(.callout.weight(.medium))

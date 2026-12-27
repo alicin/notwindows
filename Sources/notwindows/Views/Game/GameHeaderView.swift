@@ -16,6 +16,8 @@ struct GameHeaderView: View {
     @State private var isDropTargeted = false
     @State private var mosaic: PixelGrid?
     @State private var revealStart: Date?
+    /// Steam is running for a game, with no window to reach it by.
+    @State private var isSteamHidden = false
 
     var body: some View {
         let state = library.state(of: game.id)
@@ -70,6 +72,10 @@ struct GameHeaderView: View {
 
                 HStack(spacing: 10) {
                     PlayControl(game: game, tint: .white, foreground: .black.opacity(0.85))
+                    if isSteamHidden {
+                        PillButton(title: "Open Steam") { library.showSteamWindow(game.id) }
+                            .help("Show the window of Steam, which is running in the background")
+                    }
 
                     Menu {
                         Section("Windows Tools") {
@@ -142,6 +148,18 @@ struct GameHeaderView: View {
         .task(id: icon.map(ObjectIdentifier.init)) {
             mosaic = icon?.pixelGrid(side: 22)
             revealStart = Date()
+        }
+        .task(id: game.isSteamLauncher && state.isRunning ? game.id : nil) {
+            isSteamHidden = false
+            guard game.isSteamLauncher, state.isRunning else { return }
+            while !Task.isCancelled {
+                // Nobody looks at this while they play, so that's no time to go through the Mac's processes.
+                if NSApp.isActive {
+                    let isHidden = await library.isSteamHidden(game.id)
+                    if !Task.isCancelled { isSteamHidden = isHidden }
+                }
+                try? await Task.sleep(for: .seconds(1.5))
+            }
         }
         .background {
             ZStack {

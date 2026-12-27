@@ -174,9 +174,7 @@ extension GameLibrary {
         }
         alert = nil
         // Steam gets a launch of its own, so cancelling the game leaves it alone.
-        if state(of: launcher.id) == .idle { startLaunch(launcher.id, extraArguments: "-silent") }
-        waitingForSteam.insert(game.id)
-        defer { if isCurrent(run) { waitingForSteam.remove(game.id) } }
+        if state(of: launcher.id) == .idle { startLaunch(launcher.id, hidden: true) }
         progress(run, "Waiting for Steam…")
 
         var deadline = Date().addingTimeInterval(steamSignInTimeout)
@@ -214,7 +212,7 @@ extension GameLibrary {
         }
         guard isCurrent(run) else { return false }
         alert = AppAlert(title: "Steam isn't signed in",
-                         message: "\(game.name) needs Steam to be signed in before it starts. Sign in to Steam, then press Play again.")
+                         message: "\(game.name) needs Steam to be signed in. Open Steam from its page, sign in, then press Play again.")
         return false
     }
 
@@ -229,9 +227,19 @@ extension GameLibrary {
         alert = AppAlert(title: "Steam was closed", message: "\(game.name) needs Steam to start.")
     }
 
-    /// Brings up the client's window, where a sign-in prompt may be waiting: games start it hidden.
-    func showSteamWindow(for id: UUID) {
-        guard let launcher = game(id).flatMap(launcher), state(of: launcher.id).isRunning else { return }
+    /// Whether Steam was started hidden for one of its games and none of its windows is on screen.
+    func isSteamHidden(_ launcherID: UUID) async -> Bool {
+        guard state(of: launcherID).isRunning, heartbeats[launcherID]?.startedHidden == true,
+              let launcher = game(launcherID), let folder = processTarget(for: launcher) else { return false }
+        // The games are inside Steam's folder, but their windows aren't Steam's.
+        let games = folder.appendingPathComponent("steamapps", isDirectory: true)
+        let steam = await WineProcesses.running(in: launcher.prefixURL, from: folder).filter { !$0.runs(from: games) }
+        return !SteamWindow.isOnScreen(processes: Set(steam.map(\.pid)))
+    }
+
+    /// Brings up the client's window.
+    func showSteamWindow(_ launcherID: UUID) {
+        guard state(of: launcherID).isRunning, let launcher = game(launcherID) else { return }
         do { try openInSteam("steam://open/main", launcher: launcher) } catch { report("Couldn't open Steam", error) }
     }
 
