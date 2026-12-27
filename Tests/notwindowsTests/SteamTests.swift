@@ -95,25 +95,6 @@ struct SteamWindowTests {
     }
 }
 
-struct SteamArgumentTests {
-    @Test func skipsTheLoadingWindow() {
-        var steam = Game(name: "Steam")
-        #expect(steam.steamArguments(hidden: true) == "-silent")
-        #expect(steam.steamArguments(hidden: false) == "-silent steam://open/main")
-        steam.arguments = "-no-cef-sandbox"
-        #expect(steam.steamArguments(hidden: true) == "-silent -no-cef-sandbox")
-        #expect(steam.steamArguments(hidden: false) == "-silent steam://open/main -no-cef-sandbox")
-    }
-
-    @Test(arguments: ["-silent", "-GamepadUI", "-applaunch 7 -windowed", #""steam://open/bigpicture""#])
-    func leavesTheUsersOwnChoiceAlone(_ arguments: String) {
-        var steam = Game(name: "Steam")
-        steam.arguments = arguments
-        #expect(steam.steamArguments(hidden: false) == arguments)
-        #expect(steam.steamArguments(hidden: true) == "-silent " + arguments)
-    }
-}
-
 struct SteamNamingTests {
     @Test func namesTheSteamClient() {
         #expect(GameLibrary.suggestedName(for: URL(fileURLWithPath: "/x/Program Files (x86)/Steam/steam.exe")) == "Steam")

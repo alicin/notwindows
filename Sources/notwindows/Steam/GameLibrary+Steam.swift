@@ -227,7 +227,7 @@ extension GameLibrary {
         alert = AppAlert(title: "Steam was closed", message: "\(game.name) needs Steam to start.")
     }
 
-    /// Whether Steam is running without a window on screen. One that was asked to show its window gets a moment to do so.
+    /// Whether Steam is running without a window on screen. One the player just started gets a moment to open its window.
     func isSteamHidden(_ launcherID: UUID) async -> Bool {
         guard state(of: launcherID).isRunning, let heartbeat = heartbeats[launcherID],
               heartbeat.startedHidden == true || heartbeat.start.timeIntervalSinceNow < -20,

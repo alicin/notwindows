@@ -464,9 +464,10 @@ extension LibraryTests {
         @Test func knowsWhenSteamHasNoWindow() async throws {
             let (steam, game) = try fake.addSteam()
             #expect(await !library.isSteamHidden(steam.id))
+            library.update(steam.id) { $0.arguments = "-no-cef-sandbox" }
             library.play(game.id)
             #expect(await fake.wait { isRunning(steam) })
-            #expect(fake.calls(steam).contains { $0.contains("-silent") })
+            #expect(await fake.wait { fake.calls(steam).contains { $0.hasSuffix("Steam.exe -silent -no-cef-sandbox") } })
             #expect(await library.isSteamHidden(steam.id))
             let saved = try JSONDecoder().decode(SessionHeartbeat.self, from: Data(contentsOf: steam.heartbeatURL))
             #expect(saved.startedHidden == true)
@@ -477,7 +478,7 @@ extension LibraryTests {
             #expect(await !library.isSteamHidden(steam.id))
             library.play(steam.id)
             #expect(await fake.wait { isRunning(steam) })
-            #expect(await fake.wait { fake.calls(steam).last?.hasSuffix("-silent steam://open/main") == true })
+            #expect(await fake.wait { fake.calls(steam).last?.hasSuffix("Steam.exe -no-cef-sandbox") == true })
             // Its window is on the way.
             #expect(await !library.isSteamHidden(steam.id))
             library.heartbeats[steam.id]?.start -= 30

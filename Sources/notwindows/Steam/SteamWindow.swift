@@ -16,17 +16,3 @@ enum SteamWindow {
         return bounds.width >= 100 && bounds.height >= 100
     }
 }
-
-extension Game {
-    /// What Steam is started with. It always skips its small loading window: that one belongs to another program than the
-    /// main window, and Wine would keep a second Dock icon for it until Steam quits. Unless `hidden`, Steam is asked to
-    /// open its main window instead. Its progress when it updates itself and its sign-in window show either way.
-    func steamArguments(hidden: Bool) -> String {
-        let own = Set(CommandLineSplitter.split(arguments.lowercased()))
-        // These already say how Steam should open.
-        let opensItsOwnWay = !own.isDisjoint(with: ["-silent", "-applaunch", "-bigpicture", "-gamepadui", "-tenfoot"]) || own.contains { $0.hasPrefix("steam://") }
-        if !hidden && opensItsOwnWay { return arguments }
-        // In front, because everything after -applaunch goes to the game.
-        return [hidden ? "-silent" : "-silent steam://open/main", arguments].filter { !$0.isEmpty }.joined(separator: " ")
-    }
-}
