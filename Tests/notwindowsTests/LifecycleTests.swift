@@ -185,6 +185,7 @@ extension LibraryTests {
             let start = Date().addingTimeInterval(-600)
             try JSONEncoder().encode(SessionHeartbeat(start: start, lastSeen: start.addingTimeInterval(400))).write(to: game.heartbeatURL)
             await library.resumeSessions()
+            #expect(library.game(game.id)?.lastPlayedAt == start.addingTimeInterval(400))
             #expect(abs((library.game(game.id)?.totalPlaytime ?? 0) - 400) < 1)
             #expect(!game.heartbeatURL.exists)
         }
@@ -221,6 +222,25 @@ extension LibraryTests {
             #expect(played.knownGood?.settings.direct3DBackend == .dxmt)
             #expect(played.settings.direct3DBackend == .dxvk && !played.isKnownGood)
             #expect(abs(played.totalPlaytime - 600) < 10)
+        }
+
+        @Test func lastPlayedIsWhenTheGameEnded() async throws {
+            let (steam, game) = try fake.addSteam()
+            library.play(steam.id)
+            #expect(await fake.wait { isRunning(steam) })
+            try fake.logOn(steam)
+            library.play(game.id)
+            #expect(await fake.wait { isRunning(game) })
+            let started = try #require(library.game(game.id)?.lastPlayedAt)
+            try await Task.sleep(for: .milliseconds(300))
+            library.stop(game.id, force: true)
+            #expect(await fake.wait { isIdle(game) })
+            let ended = try #require(library.game(game.id)?.lastPlayedAt)
+            #expect(ended >= started + 0.3)
+            // Quitting Steam afterwards leaves the game the last one played.
+            library.stop(steam.id, force: true)
+            #expect(await fake.wait { isIdle(steam) })
+            #expect(try #require(library.game(steam.id)?.lastPlayedAt) < started)
         }
 
         @Test func aCrashKeepsTheEarlierKnownGood() throws {

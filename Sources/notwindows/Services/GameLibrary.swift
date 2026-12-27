@@ -620,6 +620,9 @@ final class GameLibrary {
         update(id) { game in
             game.totalPlaytime += elapsed
             game.lastSession = session
+            // Until now this was when it started. Steam keeps that, or quitting it after a game would make Steam the last
+            // one played.
+            if !game.isSteamLauncher { game.lastPlayedAt = heartbeat?.lastSeen ?? session.start.addingTimeInterval(elapsed) }
             if let performance { game.keep(performance) }
             // A session that ended in an error doesn't replace a setup that worked. Some games always end that way, so
             // without one it still counts.
