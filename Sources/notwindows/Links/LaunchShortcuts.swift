@@ -14,8 +14,7 @@ enum LaunchShortcuts {
 
     /// Makes an app that starts the game. An app of the same name that isn't this game's shortcut is left alone.
     static func create(for game: Game, in folder: URL, icon: NSImage?) throws -> URL {
-        let cleaned = game.name.replacingOccurrences(of: #"[/:\\\p{Cntrl}]+"#, with: "-", options: .regularExpression).trimmingCharacters(in: CharacterSet(charactersIn: " ."))
-        let name = String((cleaned.isEmpty ? "Game" : cleaned).prefix(80))
+        let name = String((game.fileName.nilIfEmpty ?? "Game").prefix(80))
         let identifier = identifier(for: game.id)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let app = ([name] + (2...99).map { "\(name) \($0)" }).lazy.map { folder.appendingPathComponent("\($0).app", isDirectory: true) }
@@ -80,10 +79,5 @@ extension GameLibrary {
                 report("Couldn't create the shortcut", error)
             }
         }
-    }
-
-    /// The games played last, for the Dock menu.
-    var recentGames: [Game] {
-        shownGames.filter { $0.lastPlayedAt != nil && !$0.executablePath.isEmpty }.sorted { $0.lastPlayedAt! > $1.lastPlayedAt! }
     }
 }

@@ -19,7 +19,7 @@ extension GameLibrary {
     private static var defaultsURL: URL { Paths.root.appendingPathComponent("default-settings.json") }
 
     static func readDefaultSettings() -> GameSettings? {
-        (try? Data(contentsOf: defaultsURL)).flatMap { try? JSONDecoder().decode(GameSettings.self, from: $0) }
+        (try? Data(contentsOf: defaultsURL)).flatMap { try? decoder.decode(GameSettings.self, from: $0) }
     }
 
     /// Makes the game's settings the ones new games start with. Nil goes back to notwindows' own.
@@ -27,9 +27,7 @@ extension GameLibrary {
         let settings = id.flatMap { game($0) }?.settings.asDefaults
         do {
             if let settings {
-                let encoder = JSONEncoder()
-                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-                try encoder.encode(settings).write(to: Self.defaultsURL, options: .atomic)
+                try Self.encoder.encode(settings).write(to: Self.defaultsURL, options: .atomic)
             } else if Self.defaultsURL.exists {
                 try FileManager.default.removeItem(at: Self.defaultsURL)
             }

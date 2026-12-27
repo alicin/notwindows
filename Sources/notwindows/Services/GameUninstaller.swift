@@ -83,18 +83,20 @@ enum GameUninstaller {
         if game.isSteamLauncher {
             return .unavailable("Steam's games are inside its folder. Uninstall them first, then use Uninstall Programs in the ⋯ menu.")
         }
-        let folders = { (folder: URL) in blocker(of: folder, game: game, others: others) }
+        func unlessBlocked(_ folder: URL, _ method: UninstallMethod) -> UninstallMethod {
+            blocker(of: folder, game: game, others: others).map(UninstallMethod.unavailable) ?? method
+        }
 
         if let program = InstalledProgram.all(inPrefix: game.prefixURL).compactMap({ program in
             location(of: program, containing: executable, in: game).map { (program, $0) }
         }).max(by: { $0.1.path.count < $1.1.path.count }) {
-            return folders(program.1).map(UninstallMethod.unavailable) ?? .program(program.0)
+            return unlessBlocked(program.1, .program(program.0))
         }
         if let launcher = launcher(of: executable, in: game) { return .launcher(launcher) }
 
         let folder = gameFolder(of: executable, in: game)
-        guard SaveFiles.isInside(executable, game.driveC), let folder else { return .showInFinder(executable) }
-        return folders(folder).map(UninstallMethod.unavailable) ?? .trash(folder)
+        guard executable.isInside(game.driveC), let folder else { return .showInFinder(executable) }
+        return unlessBlocked(folder, .trash(folder))
     }
 
     // MARK: The game's folder
@@ -202,7 +204,7 @@ extension GameLibrary {
     func uninstall(_ id: UUID, by method: UninstallMethod, backingUp: Bool = false, removing: Bool = false) async {
         guard let game = game(id) else { return }
         guard let activity = begin(id, "Uninstalling…") else {
-            alert = AppAlert(title: "\(game.name) is in use", message: "Stop \(game.name) first, then uninstall it.")
+            reportInUse(game, by: game, before: "uninstall")
             return
         }
         activityTasks[id] = Task {
@@ -237,9 +239,7 @@ extension GameLibrary {
 
     private func uninstallWithSteam(_ game: Game, appID: Int, activity: Activity) async throws {
         guard await ensureSteamRunning(for: game, run: activity), let launcher = launcher(of: game),
-              let session = session(for: launcher.id), let steam = launcher.executableURL else { return }
-        try ProcessRunner.start(session.engine.loader, [steam.path, "steam://uninstall/\(appID)"], environment: session.environment,
-                                directory: steam.deletingLastPathComponent(), log: launcher.logsDirectory.appendingPathComponent("tools.log"))
+              try openInSteam("steam://uninstall/\(appID)", launcher: launcher) else { return }
         // Steam's list says when it's gone; its settings and playtime stay for another time.
         show(Toast(symbol: "trash", title: "Confirm in Steam", detail: "Steam asks before it uninstalls \(game.name).", tint: .blue), for: game.id)
     }
@@ -249,7 +249,7 @@ extension GameLibrary {
         guard await prepare(game.id, for: activity), isCurrent(activity), let session = session(for: game.id), let executable = game.executableURL else { return false }
         progress(activity, "Uninstalling…")
         _ = try await ProcessRunner.run(session.engine.loader, program.arguments, environment: session.environment, directory: game.driveC,
-                                        log: game.logsDirectory.appendingPathComponent("tools.log"))
+                                        log: game.toolsLogURL)
         // Many uninstallers go on from a copy of themselves in a temporary folder.
         if prefixMates(of: game).contains(where: { state(of: $0.id).isBusy }) {
             if let temp = game.userFolder?.appendingPathComponent("AppData/Local/Temp") { await waitForExit(in: game.prefixURL, from: temp) }

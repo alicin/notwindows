@@ -20,19 +20,20 @@ extension GameLibrary {
             let known = SteamLibraryScanner.knownAppIDs(in: prefix)
             let apps = SteamLibraryScanner.installedApps(in: prefix)
             // Looking for an executable means searching the game's folder, so only for games that have none.
-            let ready = Set(apps.map(\.appID)).filter { current[$0]?.executableURL?.exists == true }
-            let wanted = Set(apps.map(\.appID)).subtracting(ready)
+            let wanted = Set(apps.map(\.appID)).filter { current[$0]?.executableURL?.exists != true }
             let appInfo = wanted.isEmpty ? [:] : SteamAppInfo.file(inPrefix: prefix).map { SteamAppInfo.apps(wanted, in: $0) } ?? [:]
-            let executables = apps.map { app in
-                ready.contains(app.appID) ? (app, current[app.appID]?.executableURL) : (app, SteamLibraryScanner.officialExecutable(of: app, appInfo: appInfo[app.appID])
+            let executables = apps.map { app -> (SteamInstalledApp, URL?) in
+                guard wanted.contains(app.appID) else { return (app, nil) }
+                return (app, SteamLibraryScanner.officialExecutable(of: app, appInfo: appInfo[app.appID])
                     ?? SteamLibraryScanner.mainExecutable(in: app.installDirectory, name: app.name))
             }
             await MainActor.run { self.applySteamScan(executables, knownAppIDs: known, launcherID: launcherID, announce: announce) }
         }
     }
 
-    /// Adds newly installed games and marks the ones Steam no longer lists. Nothing is ever deleted here: an update, a
-    /// manifest being rewritten or an unplugged drive all look like a missing game for a while.
+    /// Adds newly installed games and marks the ones Steam no longer lists. `scan` has an executable for games that need
+    /// one. Nothing is ever deleted here: an update, a manifest being rewritten or an unplugged drive all look like a
+    /// missing game for a while.
     func applySteamScan(_ scan: [(SteamInstalledApp, URL?)], knownAppIDs: Set<Int>, launcherID: UUID, announce: Bool) {
         guard let launcher = game(launcherID) else { return }
         let existing = steamGames(of: launcherID)
@@ -126,13 +127,13 @@ extension GameLibrary {
     /// Watches the folders the library's games and Steam's drives are in now. Steam keeps a manifest per game in its
     /// steamapps folders, and Wine replaces the registry files in the prefix folder when they change.
     func updateFolderWatchers() {
-        let prefixes = Dictionary(grouping: games.filter { !$0.isSteamGame }) { Self.key($0.prefixURL) }.compactMapValues { $0.first?.prefixURL }
-        let launchers = games.filter(\.isSteamLauncher).map { (id: $0.id, prefix: $0.prefixURL) }
         watcherUpdate?.cancel()
         watcherUpdate = Task {
             // Saves come in bursts.
             try? await Task.sleep(for: .milliseconds(200))
             guard !Task.isCancelled else { return }
+            let prefixes = Dictionary(grouping: games.filter { !$0.isSteamGame }) { Self.key($0.prefixURL) }.compactMapValues { $0.first?.prefixURL }
+            let launchers = games.filter(\.isSteamLauncher).map { (id: $0.id, prefix: $0.prefixURL) }
             let libraries = await Task.detached(priority: .utility) {
                 launchers.flatMap { launcher in
                     (SteamLibraryScanner.steamRoot(in: launcher.prefix).map { SteamLibraryScanner.libraryFolders(steamRoot: $0, prefix: launcher.prefix) } ?? [])
@@ -230,14 +231,17 @@ extension GameLibrary {
 
     /// Brings up the client's window, where a sign-in prompt may be waiting: games start it hidden.
     func showSteamWindow(for id: UUID) {
-        guard let launcher = game(id).flatMap(launcher), state(of: launcher.id).isRunning,
-              let session = session(for: launcher.id), let steam = launcher.executableURL else { return }
-        do {
-            try ProcessRunner.start(session.engine.loader, [steam.path, "steam://open/main"], environment: session.environment,
-                                    directory: steam.deletingLastPathComponent(), log: launcher.logsDirectory.appendingPathComponent("tools.log"))
-        } catch {
-            report("Couldn't open Steam", error)
-        }
+        guard let launcher = game(id).flatMap(launcher), state(of: launcher.id).isRunning else { return }
+        do { try openInSteam("steam://open/main", launcher: launcher) } catch { report("Couldn't open Steam", error) }
+    }
+
+    /// Hands a link to the running client. Returns whether there was one to hand it to.
+    @discardableResult
+    func openInSteam(_ link: String, launcher: Game) throws -> Bool {
+        guard let session = session(for: launcher.id), let steam = launcher.executableURL else { return false }
+        try ProcessRunner.start(session.engine.loader, [steam.path, link], environment: session.environment,
+                                directory: steam.deletingLastPathComponent(), log: launcher.toolsLogURL)
+        return true
     }
 
     /// Forgets the user a killed Steam left signed in, so only this run's sign-in counts.
@@ -247,7 +251,7 @@ extension GameLibrary {
         // A client already running here, started some other way, really is signed in.
         guard isStale, let steam = session.game.executableURL,
               await WineProcesses.running(in: prefix, from: steam).isEmpty else { return }
-        try? await session.importRegistry(SteamSignIn.clearedUser, log: session.game.logsDirectory.appendingPathComponent("tools.log"))
+        try? await session.importRegistry(SteamSignIn.clearedUser, log: session.game.toolsLogURL)
     }
 
     /// Does what Steam does before it first starts a game: its installscript.vdf's registry keys and redistributables.

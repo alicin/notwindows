@@ -197,7 +197,8 @@ private struct InstalledEngineRow: View {
                 Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([engine.directory]) }
                 Divider()
                 Button("Move to Trash…", systemImage: "trash", role: .destructive) {
-                    guard confirmRemoval() else { return }
+                    guard Confirmation.ask("Move \(engine.displayName) to the Trash?", "No game in your library uses it. You can download it again from this page.",
+                                           button: "Move to Trash") != nil else { return }
                     Task { do { try await engines.remove(engine) } catch { library.report("Couldn't remove engine", error) } }
                 }
                 .disabled(users > 0)
@@ -215,17 +216,6 @@ private struct InstalledEngineRow: View {
             let directory = engine.directory
             size = await Task.detached(priority: .utility) { FileManager.default.allocatedSize(of: directory) }.value
         }
-    }
-}
-
-private extension InstalledEngineRow {
-    func confirmRemoval() -> Bool {
-        let alert = NSAlert()
-        alert.messageText = "Move \(engine.displayName) to the Trash?"
-        alert.informativeText = "No game in your library uses it. You can download it again from this page."
-        alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
-        alert.addButton(withTitle: "Cancel")
-        return alert.runModal() == .alertFirstButtonReturn
     }
 }
 

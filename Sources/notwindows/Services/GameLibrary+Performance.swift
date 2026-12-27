@@ -39,7 +39,7 @@ extension GameLibrary {
         let logsFrames = heartbeat.logsFrames == true
         // Frames from before measuring began, or that were already counted, stay out.
         let isUnderway = heartbeat.performance != nil || Date().timeIntervalSince(heartbeat.start) > 5
-        let engine = engines.engine(named: launcher(of: game)?.engineName ?? game.engineName)
+        let engine = engine(of: game)
         // What it was launched with, if it's known. The settings can have changed since.
         let launched = heartbeat.setup?.settings ?? game.settings
         let settings = engine.map { WineEnvironment.renderers(for: launched, engine: $0) } ?? launched

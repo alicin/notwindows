@@ -120,28 +120,17 @@ extension SharedSettings {
 }
 
 extension GameLibrary {
-    struct ImportResult {
-        /// The engine the settings asked for, when it isn't installed here.
-        var missingEngine: String?
-        var missingWinetricks: [String] = []
-        /// What was left out because it could reach outside the game.
-        var rejected: [String] = []
-    }
-
     func sharedSettings(of id: UUID, note: String? = nil) -> SharedSettings? {
         game(id).map { SharedSettings(game: $0, winetricks: installedWinetricksVerbs(id).sorted(),
                                       gameEngine: compatReports[id]?.executable?.engineLabel, note: note).withoutPrivatePaths().settings }
     }
 
-    /// Takes over another player's settings. The engine is only switched when it's installed, and Steam games keep
-    /// Steam's engine.
-    @discardableResult
-    func importSettings(_ shared: SharedSettings, into id: UUID) -> ImportResult {
-        guard let game = game(id) else { return ImportResult() }
-        let (shared, rejected) = shared.sanitized()
-        var result = ImportResult(rejected: rejected)
+    /// Takes over another player's settings, as `review` lists them. The engine is only switched when it's installed,
+    /// and Steam games keep Steam's engine.
+    func importSettings(_ shared: SharedSettings, into id: UUID) {
+        guard let game = game(id) else { return }
+        let shared = shared.sanitized().settings
         let engine = shared.engine.flatMap { name in engines.isInstalled(name) ? name : nil }
-        if let name = shared.engine, engine == nil, !game.isSteamGame { result.missingEngine = Engine.displayName(for: name) }
         update(id) {
             $0.settings = shared.settings
             // .ini changes are made again on this Mac, where the files may not exist yet.
@@ -150,8 +139,5 @@ extension GameLibrary {
             if !game.isSteamGame, shared.engine == nil || engine != nil { $0.engineName = engine }
         }
         applyIniEdits(id)
-        let installed = installedWinetricksVerbs(id)
-        result.missingWinetricks = shared.winetricks.filter { !installed.contains($0) }
-        return result
     }
 }

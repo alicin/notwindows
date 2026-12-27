@@ -120,9 +120,7 @@ extension GameLibrary {
     }
 
     nonisolated private static func installLinkHelper(scheme: String, displayName: String) throws {
-        guard let binary = Bundle.main.url(forAuxiliaryExecutable: HelperApp.executable) else {
-            throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "The link helper is missing from the app bundle."])
-        }
+        let binary = try HelperApp.binary()
         let app = helperURL(for: scheme)
         let identifierSuffix = scheme.replacingOccurrences(of: #"[^A-Za-z0-9.-]"#, with: "-", options: .regularExpression)
         let name = "\(displayName) (notwindows)"

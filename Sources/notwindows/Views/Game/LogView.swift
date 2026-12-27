@@ -4,7 +4,7 @@ import SwiftUI
 /// Picks out the lines of a Wine log that say something went wrong.
 enum LogLines {
     static func isError(_ line: some StringProtocol) -> Bool {
-        line.contains("err:") || line.hasPrefix("err ") || line.hasPrefix("err:") || line.contains(":msgbox:")
+        line.contains("err:") || line.hasPrefix("err ") || line.contains(":msgbox:")
             || line.contains("Unhandled") || line.contains("[S_API FAIL]")
             || line.range(of: #"\b(error|failed|fatal)\b"#, options: [.regularExpression, .caseInsensitive]) != nil && !line.contains("fixme:")
     }

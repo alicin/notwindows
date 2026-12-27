@@ -75,7 +75,7 @@ struct SessionTests {
         var game = Game(name: "Game", executablePath: "/tmp/game.exe")
         game.settings.dllOverrides = [DLLOverride(name: "xaudio2_7", mode: .nativeThenBuiltin)]
         game.settings.iniEdits = [IniEdit(setting: IniSetting(file: "%INSTALLDIR%\\a.ini", section: "S", key: "k", value: "1"), isPending: true)]
-        let good = KnownGoodSetup(game: game, session: PlaySession(start: Date(), duration: 900))
+        let good = KnownGoodSetup(game: game)
 
         CompatAction.dllOverride(name: "xaudio2_7", mode: .nativeThenBuiltin).apply(to: &game)
         game.settings.iniEdits[0].isPending = false

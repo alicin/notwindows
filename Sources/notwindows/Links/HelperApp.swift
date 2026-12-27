@@ -5,9 +5,7 @@ import CoreServices
 enum HelperApp {
     /// Writes the app, signed for this Mac and known to macOS. Replaces what's at `app`.
     static func write(_ app: URL, name: String, identifier: String, info extra: [String: Any], icon: Data? = nil) throws {
-        guard let binary = Bundle.main.url(forAuxiliaryExecutable: executable) else {
-            throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "The link helper is missing from the app bundle."])
-        }
+        let binary = try binary()
         var info: [String: Any] = [
             "CFBundleIdentifier": identifier,
             "CFBundleName": name,
@@ -43,6 +41,14 @@ enum HelperApp {
     }
 
     static let executable = "notwindows-link-helper"
+
+    /// The program every helper app has a copy of.
+    static func binary() throws -> URL {
+        guard let binary = Bundle.main.url(forAuxiliaryExecutable: executable) else {
+            throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "The link helper is missing from the app bundle."])
+        }
+        return binary
+    }
 
     static func info(of app: URL) -> [String: Any]? {
         NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")) as? [String: Any]

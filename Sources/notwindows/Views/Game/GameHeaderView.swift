@@ -3,7 +3,6 @@ import UniformTypeIdentifiers
 
 struct GameHeaderView: View {
     @Environment(GameLibrary.self) private var library
-    @Environment(EngineManager.self) private var engines
     @Environment(AppNavigation.self) private var navigation
 
     let game: Game
@@ -239,7 +238,7 @@ struct GameHeaderView: View {
     // MARK: Stats
 
     private func stats(_ state: RunState) -> some View {
-        let engine = engines.engine(named: library.launcher(of: game)?.engineName ?? game.engineName)
+        let engine = library.engine(of: game)
         let neverPlayed = game.totalPlaytime == 0 && !state.isRunning
         let items: [(label: String, value: String)] = [
             ("PLAYED", neverPlayed ? "—" : state.isRunning && game.totalPlaytime == 0 ? "First run" : Format.playtime(game.totalPlaytime)),

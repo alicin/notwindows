@@ -83,11 +83,19 @@ extension GameLibrary {
     func activeUser(of game: Game) -> Game? {
         let ownsPrefix = game.externalPrefixPath == nil
         let users = [game] + (ownsPrefix ? prefixMates(of: game) : []) + (game.isSteamLauncher ? steamGames(of: game.id) : [])
-        if let busy = users.first(where: { state(of: $0.id).isBusy || winetricksJobs[$0.id]?.isRunning == true }) { return busy }
+        if let busy = users.first(where: isBusy) { return busy }
         guard let preparation = preparations[Self.key(game.prefixURL)],
               ownsPrefix || users.contains(where: { $0.id == preparation.gameID }) else { return nil }
         return self.game(preparation.gameID) ?? game
     }
+
+    /// Says to stop `user` before the player can `action` the game.
+    func reportInUse(_ game: Game, by user: Game, before action: String) {
+        alert = AppAlert(title: "\(game.name) is in use", message: "Stop \(user.name) first, then \(action) \(user.id == game.id ? "it" : game.name).")
+    }
+
+    /// Whether the game is running, or something is being done to it.
+    private func isBusy(_ game: Game) -> Bool { state(of: game.id).isBusy || winetricksJobs[game.id]?.isRunning == true }
 
     // MARK: Preparing
 
@@ -372,7 +380,7 @@ extension GameLibrary {
     // MARK: Quitting and coming back
 
     /// Games that are running or being worked on, for the question ⌘Q asks.
-    var busyGames: [Game] { games.filter { state(of: $0.id).isBusy || winetricksJobs[$0.id]?.isRunning == true } }
+    var busyGames: [Game] { games.filter(isBusy) }
 
     /// Stops everything and waits for the sessions to be recorded, for a limited time.
     func stopAllBeforeQuitting() async {
@@ -422,7 +430,7 @@ extension GameLibrary {
         Task {
             defer { end(activity) }
             guard await prepare(id, for: activity), activity.map(isCurrent) ?? true, let session = session(for: id) else { return }
-            do { try session.open(tool, log: session.game.logsDirectory.appendingPathComponent("tools.log")) }
+            do { try session.open(tool, log: session.game.toolsLogURL) }
             catch { report("Couldn't open \(tool.title)", error) }
         }
     }
@@ -435,7 +443,7 @@ extension GameLibrary {
             defer { end(activity) }
             guard await prepare(id, for: activity), activity.map(isCurrent) ?? true, let session = session(for: id) else { return }
             progress(activity, "Running \(executable.lastPathComponent)…")
-            _ = try? await session.run(executable: executable, log: session.game.logsDirectory.appendingPathComponent("tools.log"))
+            _ = try? await session.run(executable: executable, log: session.game.toolsLogURL)
             if let activity, isCurrent(activity), !sharesServer(session.game) { await session.waitUntilIdle() }
         }
     }

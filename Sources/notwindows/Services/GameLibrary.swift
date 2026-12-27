@@ -114,14 +114,14 @@ final class GameLibrary {
     let engines: EngineManager
     let runtime: RuntimeManager
 
-    private static let encoder: JSONEncoder = {
+    static let encoder: JSONEncoder = {
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys]
         e.dateEncodingStrategy = .iso8601
         return e
     }()
 
-    private static let decoder: JSONDecoder = {
+    static let decoder: JSONDecoder = {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .iso8601
         return d
@@ -154,7 +154,7 @@ final class GameLibrary {
                 return nil
             }
         }
-        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        sortGames()
         if !unreadable.isEmpty {
             alert = AppAlert(title: unreadable.count == 1 ? "A game couldn't be loaded" : "\(unreadable.count) games couldn't be loaded",
                              message: "These files are damaged or can't be opened. Nothing was changed or deleted:\n\n"
@@ -199,6 +199,11 @@ final class GameLibrary {
 
     /// The games to list: those the player hasn't hidden and Steam still has.
     var shownGames: [Game] { games.filter { $0.libraryStatus == .shown } }
+
+    /// The games that can be played again, the last one first.
+    var recentGames: [Game] {
+        shownGames.filter { $0.lastPlayedAt != nil && !$0.executablePath.isEmpty }.sorted { $0.lastPlayedAt! > $1.lastPlayedAt! }
+    }
 
     func state(of id: UUID) -> RunState { states[id] ?? .idle }
 
@@ -255,10 +260,11 @@ final class GameLibrary {
         games.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
+    /// The engine the game runs on, which for Steam's games is Steam's. Nil when it isn't installed.
+    func engine(of game: Game) -> Engine? { engines.engine(named: (launcher(of: game) ?? game).engineName) }
+
     /// The games `engine` runs, including those that follow the default engine or their launcher's.
-    func games(using engine: Engine) -> [Game] {
-        games.filter { engines.engine(named: (launcher(of: $0) ?? $0).engineName)?.name == engine.name }
-    }
+    func games(using engine: Engine) -> [Game] { games.filter { self.engine(of: $0)?.name == engine.name } }
 
     func update(_ id: UUID, _ change: (inout Game) -> Void) {
         guard var game = game(id) else { return }
@@ -270,7 +276,7 @@ final class GameLibrary {
     @discardableResult
     func remove(_ game: Game) -> Bool {
         if let user = activeUser(of: game) {
-            alert = AppAlert(title: "\(game.name) is in use", message: "Stop \(user.name) first, then remove \(user.id == game.id ? "it" : game.name).")
+            reportInUse(game, by: user, before: "remove")
             return false
         }
         if game.isSteamLauncher {
@@ -418,7 +424,7 @@ final class GameLibrary {
     }
 
     func compatState(_ id: UUID) -> CompatState {
-        let engine = game(id).flatMap { engines.engine(named: launcher(of: $0)?.engineName ?? $0.engineName) }
+        let engine = game(id).flatMap(engine)
         // Wine treats the display with the menu bar as the primary one, and games go full screen there.
         return CompatState(installedVerbs: installedWinetricksVerbs(id), engineName: engine?.name,
                            installedEngines: engines.installed.map(\.name), screenSize: NSScreen.screens.first?.frame.size)
@@ -478,13 +484,12 @@ final class GameLibrary {
 
     private func analyze(_ game: Game, match: CompatMatch?) async -> CompatReport {
         let steamMatch = game.steamAppID.map { CompatMatch(title: game.name, steamAppID: $0, umuID: nil, store: "steam") }
-        let engine = engines.engine(named: launcher(of: game)?.engineName ?? game.engineName)
         // The game's own Steam client first, then any other in the library, which may know the app too.
         let clients = ([launcher(of: game)] + games.filter(\.isSteamLauncher)).compactMap { $0 }
         var seen = Set<String>()
         let appInfo = clients.compactMap { SteamAppInfo.file(inPrefix: $0.prefixURL) }.filter { seen.insert($0.path).inserted }
         return await CompatAdvisor.analyze(game: game, knownVerbs: knownWinetricksVerbs, preferredMatch: match ?? steamMatch,
-                                           supportsRosettaX87: engine?.capabilities.rosettaX87 ?? true, appInfoFiles: appInfo)
+                                           supportsRosettaX87: engine(of: game)?.capabilities.rosettaX87 ?? true, appInfoFiles: appInfo)
     }
 
     /// Applies setting changes in one save and queues any winetricks installs.
@@ -608,7 +613,7 @@ final class GameLibrary {
         return session
     }
 
-    /// `setup` is what the game was launched with; without it, its current settings are taken.
+    /// `heartbeat` knows what the game was launched with; without it, its current settings are taken.
     func recordSession(_ session: PlaySession, heartbeat: SessionHeartbeat? = nil, for id: UUID, announce: Bool = true) {
         let elapsed = session.duration
         if let game = game(id) { try? FileManager.default.removeItem(at: game.heartbeatURL) }

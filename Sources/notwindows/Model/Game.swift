@@ -92,11 +92,18 @@ struct Game: Codable, Identifiable, Hashable {
     /// Whether the game runs the way it did in its last known good session.
     var isKnownGood: Bool { knownGood.map { $0.matches(self) } ?? false }
 
+    /// The name without the characters a file's name can't have.
+    var fileName: String {
+        name.replacingOccurrences(of: #"[/:\\\p{Cntrl}]+"#, with: "-", options: .regularExpression).trimmingCharacters(in: CharacterSet(charactersIn: " ."))
+    }
+
     var directory: URL { Paths.games.appendingPathComponent(id.uuidString, isDirectory: true) }
     var manifestURL: URL { directory.appendingPathComponent("game.json") }
     var iconURL: URL { directory.appendingPathComponent("icon.png") }
     var logsDirectory: URL { directory.appendingPathComponent("Logs", isDirectory: true) }
     var lastLogURL: URL { logsDirectory.appendingPathComponent("last-run.log") }
+    /// For programs run in the prefix other than the game.
+    var toolsLogURL: URL { logsDirectory.appendingPathComponent("tools.log") }
     var cacheDirectory: URL { directory.appendingPathComponent("Cache", isDirectory: true) }
 
     var prefixURL: URL {
@@ -160,7 +167,7 @@ struct Game: Codable, Identifiable, Hashable {
         where path.range(of: placeholder, options: [.anchored, .caseInsensitive]) != nil {
             guard let folder else { return nil }
             guard let url = Self.resolve(String(path.dropFirst(placeholder.count)), in: folder),
-                  url.resolvingExistingLinks().path.hasPrefix(folder.resolvingExistingLinks().path + "/") else { return nil }
+                  url.isInside(folder) else { return nil }
             return url
         }
         return nil
@@ -208,7 +215,7 @@ struct PlaySession: Codable, Hashable {
     /// Ended with notwindows' Stop button.
     var wasStopped = false
 
-    var isQuickCrash: Bool { !wasStopped && duration < Self.quickCrashLimit && (exitCode ?? 0) != 0 }
+    var isQuickCrash: Bool { endedInError && duration < Self.quickCrashLimit }
     var isLong: Bool { duration >= Self.knownGoodAfter }
     /// Stopping a game makes it exit with an error, which says nothing about the setup.
     var endedInError: Bool { !wasStopped && (exitCode ?? 0) != 0 }
@@ -231,10 +238,6 @@ struct KnownGoodSetup: Codable, Hashable {
         engineName = game.engineName
         executablePath = game.executablePath
         arguments = game.arguments
-    }
-
-    init(game: Game, session: PlaySession) {
-        self = KnownGoodSetup(game: game).proven(by: session)
     }
 
     func proven(by session: PlaySession) -> KnownGoodSetup {
@@ -285,4 +288,7 @@ extension URL {
         }
         return rest.reduce(existing.resolvingSymlinksInPath()) { $0.appendingPathComponent($1) }
     }
+
+    /// Whether this is in `folder`, or would be once it exists, after following links.
+    func isInside(_ folder: URL) -> Bool { resolvingExistingLinks().path.hasPrefix(folder.resolvingExistingLinks().path + "/") }
 }

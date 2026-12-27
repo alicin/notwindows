@@ -19,7 +19,7 @@ struct GameSettingsPage: View {
 
     private var game: Game { library.game(gameID) ?? Game(name: "") }
     private var launcher: Game? { library.launcher(of: game) }
-    private var engine: Engine? { engines.engine(named: launcher?.engineName ?? game.engineName) }
+    private var engine: Engine? { library.engine(of: game) }
     private var isWin32Engine: Bool { engine?.isWin32Only == true }
     private var lacksRendererHooks: Bool { engine?.capabilities.rendererHooks == false }
     private var lacksRosettaX87: Bool { engine?.capabilities.rosettaX87 == false }

@@ -6,12 +6,8 @@ enum SteamSignIn {
     /// when the log says nothing newer. Reading the file avoids starting Wine just to ask.
     static func status(since start: Date, prefix: URL) -> Bool? {
         guard let root = SteamLibraryScanner.steamRoot(in: prefix),
-              let handle = try? FileHandle(forReadingFrom: root.appendingPathComponent("logs/connection_log.txt")) else { return nil }
-        defer { try? handle.close() }
-        let limit: UInt64 = 262_144
-        let size = (try? handle.seekToEnd()) ?? 0
-        try? handle.seek(toOffset: size > limit ? size - limit : 0)
-        return status(since: start, log: String(decoding: (try? handle.readToEnd()) ?? Data(), as: UTF8.self))
+              let log = LogDiagnostics.readTail(root.appendingPathComponent("logs/connection_log.txt"), limit: 262_144) else { return nil }
+        return status(since: start, log: log)
     }
 
     /// Lines look like "[2026-12-26 21:54:33] [Logged On, 4, 3] [U:1:1] RecvMsgClientLogOnResponse() …", in local time.

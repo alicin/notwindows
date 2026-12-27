@@ -102,13 +102,11 @@ extension GameLibrary {
         guard let new = engines.engine(named: latest.name) else { return }
         let count = games(using: old).count
         guard count > 0 || engines.defaultEngineName == old.name else { return }
-        let alert = NSAlert()
-        alert.messageText = "Use \(new.displayName) now?"
-        alert.informativeText = (count == 0 ? "It becomes the default engine." : "The \(count == 1 ? "game that uses" : "\(count) games that use") \(old.displayName) switch\(count == 1 ? "es" : "") to it. Wine updates each prefix the next time its game starts, and going back to an older engine afterwards doesn't always work.")
+        let text = (count == 0 ? "It becomes the default engine." : "The \(count == 1 ? "game that uses" : "\(count) games that use") \(old.displayName) switch\(count == 1 ? "es" : "") to it. Wine updates each prefix the next time its game starts, and going back to an older engine afterwards doesn't always work.")
             + " \(old.displayName) stays installed."
-        alert.addButton(withTitle: "Switch")
-        alert.addButton(withTitle: "Not Now")
-        guard await Confirmation.outsideTask({ alert.runModal() }) == .alertFirstButtonReturn else { return }
+        guard await Confirmation.outsideTask({
+            Confirmation.ask("Use \(new.displayName) now?", text, button: "Switch", cancel: "Not Now", isDestructive: false)
+        }) != nil else { return }
         moveGames(from: old, to: new)
     }
 

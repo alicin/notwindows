@@ -24,7 +24,6 @@ enum TabBadge: Equatable {
 
 struct GameDetailView: View {
     @Environment(GameLibrary.self) private var library
-    @Environment(EngineManager.self) private var engines
     let gameID: UUID
 
     @State private var tab: GameTab = .general
@@ -155,7 +154,7 @@ struct GameDetailView: View {
     /// Dots and counts on the tabs that have something worth looking at.
     private func badges(for game: Game) -> [GameTab: TabBadge] {
         var badges: [GameTab: TabBadge] = [:]
-        let engine = engines.engine(named: library.launcher(of: game)?.engineName ?? game.engineName)
+        let engine = library.engine(of: game)
         let pending = library.pendingSuggestionCount(gameID)
         let archMismatch = engine.flatMap { engine in game.isPrefix32Bit.map { $0 != engine.isWin32Only } } ?? false
         if pending > 0 {

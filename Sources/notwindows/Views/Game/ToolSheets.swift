@@ -57,11 +57,9 @@ struct LogSheet: View {
     private func follow() async {
         let log = game.lastLogURL
         var last: FileStamp?
-        var isFirst = true
         while !Task.isCancelled {
             let stamp = FileStamp(log)
-            if isFirst || stamp != last {
-                isFirst = false
+            if stamp != last {
                 last = stamp
                 text = await Task.detached { LogDiagnostics.readTail(log, limit: 400_000) }.value ?? ""
             }

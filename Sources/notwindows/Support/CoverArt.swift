@@ -3,14 +3,15 @@ import AppKit
 /// Finds a game's box art: in the Windows Steam client's own cache, or else from Steam's store.
 enum CoverArt {
     /// The portrait cover Steam has downloaded for `appID`. Newer clients keep it in a folder named after its hash.
-    static func steamCacheFile(appID: Int, prefix: URL) -> URL? {
+    static func inSteamCache(appID: Int, prefix: URL) -> Data? {
         guard let root = SteamLibraryScanner.steamRoot(in: prefix) else { return nil }
         let cache = root.appendingPathComponent("appcache/librarycache", isDirectory: true)
         let folder = cache.appendingPathComponent(String(appID), isDirectory: true)
         let inside = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).sorted { $0.path < $1.path }
         return ([folder, cache] + inside.filter(\.isDirectoryURL)).lazy
             .flatMap { [$0.appendingPathComponent("library_600x900.jpg"), $0.appendingPathComponent("\(appID)_library_600x900.jpg")] }
-            .first { isImage($0) }
+            .compactMap { try? Data(contentsOf: $0) }
+            .first(where: isImage)
     }
 
     /// The double-size file: the plain one is 300 pixels wide, and a card needs up to 420 on a Retina display.
@@ -29,8 +30,6 @@ enum CoverArt {
               url.scheme == "https", url.host() == base.host() else { return nil }
         return url
     }
-
-    private static func isImage(_ file: URL) -> Bool { (try? Data(contentsOf: file)).map(isImage) ?? false }
 
     static func isImage(_ data: Data) -> Bool {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -77,7 +76,7 @@ extension GameLibrary {
         guard let appID else { return }
         let prefixes = games.filter(\.isSteamLauncher).map(\.prefixURL)
         var data = await Task.detached(priority: .utility) {
-            prefixes.lazy.compactMap { CoverArt.steamCacheFile(appID: appID, prefix: $0) }.first.flatMap { try? Data(contentsOf: $0) }
+            prefixes.compactMap { CoverArt.inSteamCache(appID: appID, prefix: $0) }.first
         }.value
         if data == nil, downloadsCovers { data = await CompatSources.shared.cover(steamAppID: appID) }
         // Meanwhile the player can have chosen one.

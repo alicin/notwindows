@@ -530,12 +530,13 @@ extension LibraryTests {
                                         edit(#"%INSTALLDIR%\ok.ini"#, value: "2\nevil=1"), edit(#"%INSTALLDIR%\ok.ini"#)]
             source.settings.environment = ["DYLD_INSERT_LIBRARIES", "path", "WINEPREFIX", "WINEDLLPATH_DXMT", "DXVK_HUD"].map { EnvironmentVariable(key: $0, value: "x") }
             let shared = SharedSettings(game: source, winetricks: ["annihilate", "--force", "/tmp/x.verb", "vcrun2022"])
-            let result = library.importSettings(shared, into: game.id)
+            let review = library.review(shared, for: game.id)
+            library.importSettings(shared, into: game.id)
             let settings = try #require(library.game(game.id)).settings
             #expect(settings.environment.map(\.key) == ["DXVK_HUD"])
             #expect(settings.iniEdits.map(\.setting) == [edit(#"%INSTALLDIR%\ok.ini"#).setting])
-            #expect(result.missingWinetricks == ["vcrun2022"])
-            #expect(result.rejected.count == 10)
+            #expect(review.winetricks == ["vcrun2022"])
+            #expect(review.rejected.count == 10)
             #expect(try String(contentsOf: outside, encoding: .utf8) == "[a]\nb=1\n")
         }
 

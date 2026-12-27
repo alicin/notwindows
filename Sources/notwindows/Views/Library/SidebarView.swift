@@ -382,3 +382,23 @@ struct GameContextMenu: View {
         if navigation.selection == .game(game.id) { navigation.selection = .allGames }
     }
 }
+
+/// Choosing a cover, for the menus that have it.
+struct CoverMenu: View {
+    @Environment(GameLibrary.self) private var library
+    let game: Game
+
+    var body: some View {
+        Button("Choose Cover…", systemImage: "photo") {
+            if let url = Panels.chooseFile(message: "Choose a cover for \(game.name)", types: [.image]), let data = try? Data(contentsOf: url) {
+                library.setCover(data, for: game.id)
+            }
+        }
+        if game.coverChoice != .automatic {
+            Button("Use Steam's Cover", systemImage: "arrow.uturn.backward") { library.resetCover(.automatic, for: game.id) }
+        }
+        if library.covers[game.id] != nil {
+            Button("Show the Icon Instead", systemImage: "app") { library.resetCover(.none, for: game.id) }
+        }
+    }
+}

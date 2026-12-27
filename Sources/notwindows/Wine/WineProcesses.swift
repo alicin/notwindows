@@ -37,9 +37,8 @@ enum WineProcesses {
     static func running(in prefix: URL) async -> [WineProcess] {
         let key = GameLibrary.key(prefix)
         let roots = programRoots()
-        return processIDs().compactMap(read).filter {
-            !$0.isServer && isOurs($0.program, roots: roots)
-                && GameLibrary.key(URL(fileURLWithPath: $0.prefix, isDirectory: true)) == key
+        return processIDs().compactMap { read($0, roots: roots) }.filter {
+            !$0.isServer && GameLibrary.key(URL(fileURLWithPath: $0.prefix, isDirectory: true)) == key
         }
     }
 
@@ -52,9 +51,8 @@ enum WineProcesses {
 
     /// Whether the program in front of all others on the Mac runs in `prefix`.
     @MainActor static func isInFront(_ prefix: URL) -> Bool {
-        guard let app = NSWorkspace.shared.frontmostApplication, let process = read(app.processIdentifier) else { return false }
-        return isOurs(process.program, roots: programRoots())
-            && GameLibrary.key(URL(fileURLWithPath: process.prefix, isDirectory: true)) == GameLibrary.key(prefix)
+        guard let app = NSWorkspace.shared.frontmostApplication, let process = read(app.processIdentifier, roots: programRoots()) else { return false }
+        return GameLibrary.key(URL(fileURLWithPath: process.prefix, isDirectory: true)) == GameLibrary.key(prefix)
     }
 
     /// Where our engines and rosettax87 really are. The Engines folder, or one engine in it, can be a link to another
@@ -79,16 +77,19 @@ enum WineProcesses {
         return ids.prefix(Int(max(filled, 0))).filter { $0 > 0 }
     }
 
-    /// Nil for processes that aren't ours to read or have no WINEPREFIX.
-    static func read(_ pid: Int32) -> WineProcess? {
+    /// Nil for processes that our engines don't run, that aren't ours to read or that have no WINEPREFIX.
+    private static func read(_ pid: Int32, roots: [String]) -> WineProcess? {
         var path = [CChar](repeating: 0, count: 4096)
         guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return nil }
+        // Leaves out nearly all of the Mac's processes before reading their arguments, which takes much longer.
+        let program = String(cString: path)
+        guard isOurs(program, roots: roots) else { return nil }
         var name = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
         guard sysctl(&name, 3, nil, &size, nil, 0) == 0, size > 4 else { return nil }
         var buffer = [UInt8](repeating: 0, count: size)
         guard sysctl(&name, 3, &buffer, &size, nil, 0) == 0, size > 4 else { return nil }
-        return parse(Array(buffer[..<size]), pid: pid, program: String(cString: path))
+        return parse(Array(buffer[..<size]), pid: pid, program: program)
     }
 
     /// KERN_PROCARGS2 holds the argument count, the program's path, padding, the arguments and then the environment,

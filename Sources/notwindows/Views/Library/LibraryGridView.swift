@@ -86,7 +86,7 @@ extension GameLibrary {
     func attention(_ game: Game) -> String? {
         guard let executable = game.executableURL else { return "Needs an executable" }
         if !executable.exists { return "Its executable is missing" }
-        if engines.engine(named: (launcher(of: game) ?? game).engineName) == nil { return "Its Wine engine isn't installed" }
+        if engine(of: game) == nil { return "Its Wine engine isn't installed" }
         if game.lastSession?.isQuickCrash == true { return "Quit right after starting" }
         return nil
     }
@@ -157,8 +157,7 @@ struct LibraryGridView: View {
     private var featured: Game? {
         guard filter == .all, navigation.scope == .installed, navigation.searchText.isEmpty, library.shownGames.count > 1 else { return nil }
         if let running = library.games.first(where: { library.state(of: $0.id).isRunning }) { return running }
-        return library.shownGames.filter { $0.lastPlayedAt != nil && !$0.executablePath.isEmpty }
-            .max { ($0.lastPlayedAt ?? .distantPast) < ($1.lastPlayedAt ?? .distantPast) }
+        return library.recentGames.first
     }
 
     private var needsSetup: Bool {
@@ -209,7 +208,8 @@ struct LibraryGridView: View {
     }
 
     private var page: some View {
-        ScrollView {
+        let games = games, featured = featured
+        return ScrollView {
             VStack(alignment: .leading, spacing: 26) {
                 ForEach(filter == .all ? library.updateNotices : []) { UpdateBanner(notice: $0) }
 
@@ -704,15 +704,10 @@ struct GameRow: View {
                 if game.isSteamGame { Image(systemName: "cloud.fill").font(.caption2).foregroundStyle(.secondary).help("Steam") }
             }
             Spacer(minLength: 12)
-            Group {
-                switch state {
-                case .running: Text("Playing now").foregroundStyle(.green)
-                case .preparing(let message): Text(message)
-                case .idle: Text(game.executablePath.isEmpty ? "Needs an executable" : Format.relative(game.lastPlayedAt))
-                }
-            }
-            .lineLimit(1)
-            .frame(width: 150, alignment: .trailing)
+            Text(state.status(of: game))
+                .foregroundStyle(state.isRunning ? .green : .primary)
+                .lineLimit(1)
+                .frame(width: 150, alignment: .trailing)
             Text(game.totalPlaytime > 0 ? Format.playtime(game.totalPlaytime) : "—")
                 .monospacedDigit()
                 .frame(width: 110, alignment: .trailing)
@@ -740,6 +735,17 @@ struct GameRow: View {
     }
 }
 
+private extension RunState {
+    /// What the game is doing, or when it last ran.
+    func status(of game: Game) -> String {
+        switch self {
+        case .running: "Playing now"
+        case .preparing(let message): message
+        case .idle: game.executablePath.isEmpty ? "Needs an executable" : Format.relative(game.lastPlayedAt)
+        }
+    }
+}
+
 private struct GameAccessibility: ViewModifier {
     @Environment(GameLibrary.self) private var library
     @Environment(AppNavigation.self) private var navigation
@@ -758,12 +764,7 @@ private struct GameAccessibility: ViewModifier {
     }
 
     private var value: String {
-        let status = switch state {
-        case .running: "Playing now"
-        case .preparing(let message): message
-        case .idle: game.executablePath.isEmpty ? "Needs an executable" : Format.relative(game.lastPlayedAt)
-        }
-        return [status, game.isFavorite ? "Favorite" : nil, game.isSteamGame ? "Steam" : nil].compactMap { $0 }.joined(separator: ", ")
+        [state.status(of: game), game.isFavorite ? "Favorite" : nil, game.isSteamGame ? "Steam" : nil].compactMap { $0 }.joined(separator: ", ")
     }
 }
 

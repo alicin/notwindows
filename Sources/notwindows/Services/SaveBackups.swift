@@ -31,6 +31,9 @@ struct SaveBackup: Codable, Identifiable, Hashable {
 
     private enum CodingKeys: String, CodingKey { case id, date, reason, gameName, executable, steamAppID, fileCount, size, coversPrefix }
 
+    /// "12 files · 3 MB"
+    var summary: String { "\(fileCount) file\(fileCount == 1 ? "" : "s") · \(Format.bytes(size))" }
+
     func isFor(_ game: Game) -> Bool {
         if let steamAppID { return steamAppID == game.steamAppID }
         return gameName == game.name && executable?.lowercased() == game.executableURL?.lastPathComponent.lowercased()
@@ -79,7 +82,7 @@ enum SaveFiles {
             found += [SaveLocation(root: .user, path: "AppData"), SaveLocation(root: .user, path: "Saved Games"),
                       SaveLocation(root: .driveC, path: "users/Public/Documents")]
             // Documents is normally the Mac's own, which is never copied whole.
-            if let user = game.userFolder, let documents = game.documentsFolder, isInside(documents, game.driveC) {
+            if let user = game.userFolder, let documents = game.documentsFolder, documents.isInside(game.driveC) {
                 found.append(SaveLocation(root: .user, path: String(documents.path.dropFirst(user.path.count + 1))))
             }
         }
@@ -144,14 +147,10 @@ enum SaveFiles {
 
     /// Wine links folders such as Pictures to the Mac's own, which mustn't be copied or written to as a whole.
     private static func isAllowed(_ url: URL, for game: Game) -> Bool {
-        if isInside(url, game.driveC) { return true }
+        if url.isInside(game.driveC) { return true }
         let home = URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath().pathComponents
         let path = url.resolvingSymlinksInPath().pathComponents
         return !home.starts(with: path) && !(path.count == home.count + 1 && path.starts(with: home))
-    }
-
-    static func isInside(_ url: URL, _ folder: URL) -> Bool {
-        url.resolvingExistingLinks().path.hasPrefix(folder.resolvingExistingLinks().path + "/")
     }
 
     // MARK: Packing
@@ -264,8 +263,7 @@ enum SaveFiles {
 
     /// Named after the game, so it can be found in Finder, and its ID, since two games can have the same name.
     static func folder(for game: Game) -> URL {
-        let name = game.name.replacingOccurrences(of: #"[/:\\\p{Cntrl}]+"#, with: "-", options: .regularExpression).trimmingCharacters(in: CharacterSet(charactersIn: " ."))
-        return Paths.backups.appendingPathComponent("\(name.prefix(60)) \(game.id.uuidString.prefix(8))", isDirectory: true)
+        Paths.backups.appendingPathComponent("\(game.fileName.prefix(60)) \(game.id.uuidString.prefix(8))", isDirectory: true)
     }
 
     /// The game's backups, newest first. A game that was removed and added again finds its old ones.
@@ -301,8 +299,8 @@ enum SaveFiles {
 }
 
 extension GameLibrary {
-    /// Games whose saves are in the same prefix, for which restoring a whole prefix matters too.
-    func sharesPrefix(_ game: Game) -> Bool { game.isSteamGame || game.isSteamLauncher || !prefixMates(of: game).isEmpty }
+    /// Whether other games keep their saves in the same prefix, so restoring all of it would reach theirs too.
+    func sharesPrefix(_ game: Game) -> Bool { game.isSteamLauncher || sharesServer(game) }
 
     /// Backs up the game's saves. Nil when it has none. The caller holds the game's state.
     @discardableResult
@@ -319,13 +317,13 @@ extension GameLibrary {
         }.value
     }
 
-    func backUpSaves(_ id: UUID, then done: @escaping @MainActor () -> Void = {}) {
+    func backUpSaves(_ id: UUID) {
         guard let game = game(id), let activity = begin(id, "Backing up saves…") else { return }
         Task {
-            defer { end(activity); done() }
+            defer { end(activity) }
             do {
                 if let backup = try await packSaves(of: game, reason: .manual) {
-                    show(Toast(symbol: "externaldrive.fill.badge.checkmark", title: "Backed up \(game.name)", detail: "\(backup.fileCount) file\(backup.fileCount == 1 ? "" : "s") · \(Format.bytes(backup.size))", tint: .green), for: id)
+                    show(Toast(symbol: "externaldrive.fill.badge.checkmark", title: "Backed up \(game.name)", detail: backup.summary, tint: .green), for: id)
                 } else {
                     alert = AppAlert(title: "No save files found", message: "\(game.name) hasn't saved anything notwindows can find yet. Some games keep saves only online or in their own folder.")
                 }
@@ -336,7 +334,7 @@ extension GameLibrary {
     }
 
     /// Puts a backup's files back, after backing up the ones there now.
-    func restoreSaves(_ backup: SaveBackup, for id: UUID, then done: @escaping @MainActor () -> Void = {}) {
+    func restoreSaves(_ backup: SaveBackup, for id: UUID) {
         guard let game = game(id), let archive = backup.archive else { return }
         // Files in a whole prefix can belong to anything that runs in it.
         if let busy = saveUsers(of: game).first(where: { state(of: $0.id).isBusy }) {
@@ -345,7 +343,7 @@ extension GameLibrary {
         }
         guard let activity = begin(id, "Restoring saves…") else { return }
         Task {
-            defer { end(activity); done() }
+            defer { end(activity) }
             do {
                 let staging = try await SaveFiles.unpack(archive)
                 defer { try? FileManager.default.removeItem(at: staging) }
