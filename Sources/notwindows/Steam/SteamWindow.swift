@@ -2,10 +2,10 @@ import CoreGraphics
 import Foundation
 
 enum SteamWindow {
-    /// Whether any of the processes has a window on screen. macOS tells this without the screen recording permission.
-    static func isOnScreen(processes: Set<Int32>) -> Bool {
+    /// Which of the processes has a window on screen. macOS tells this without the screen recording permission.
+    static func owner(among processes: Set<Int32>) -> Int32? {
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        return windows.contains { isWindow($0, of: processes) }
+        return windows.first { isWindow($0, of: processes) }?[kCGWindowOwnerPID as String] as? Int32
     }
 
     /// Leaves out what isn't a real window: menu bar icons and notifications, which are on layers of their own, and tiny

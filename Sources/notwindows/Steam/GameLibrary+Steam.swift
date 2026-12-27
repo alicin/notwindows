@@ -231,17 +231,34 @@ extension GameLibrary {
     func isSteamHidden(_ launcherID: UUID) async -> Bool {
         guard state(of: launcherID).isRunning, let heartbeat = heartbeats[launcherID],
               heartbeat.startedHidden == true || heartbeat.start.timeIntervalSinceNow < -20,
-              let launcher = game(launcherID), let folder = processTarget(for: launcher) else { return false }
+              let launcher = game(launcherID) else { return false }
+        return await steamWindowOwner(launcher) == nil
+    }
+
+    /// The process with a window of the client on screen.
+    private func steamWindowOwner(_ launcher: Game) async -> Int32? {
+        guard let folder = processTarget(for: launcher) else { return nil }
         // The games are inside Steam's folder, but their windows aren't Steam's.
         let games = folder.appendingPathComponent("steamapps", isDirectory: true)
         let steam = await WineProcesses.running(in: launcher.prefixURL, from: folder).filter { !$0.runs(from: games) }
-        return !SteamWindow.isOnScreen(processes: Set(steam.map(\.pid)))
+        return SteamWindow.owner(among: Set(steam.map(\.pid)))
     }
 
     /// Brings up the client's window.
     func showSteamWindow(_ launcherID: UUID) {
         guard state(of: launcherID).isRunning, let launcher = game(launcherID) else { return }
-        do { try openInSteam("steam://open/main", launcher: launcher) } catch { report("Couldn't open Steam", error) }
+        do { try openInSteam("steam://open/main", launcher: launcher) } catch { return report("Couldn't open Steam", error) }
+        Task {
+            // macOS opens it behind notwindows' own window, unless notwindows lets it go in front.
+            let deadline = Date().addingTimeInterval(10)
+            while Date() < deadline, NSApp.isActive {
+                if let owner = await steamWindowOwner(launcher) {
+                    NSRunningApplication(processIdentifier: owner)?.activate(from: .current)
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
     }
 
     /// Hands a link to the running client. Returns whether there was one to hand it to.
