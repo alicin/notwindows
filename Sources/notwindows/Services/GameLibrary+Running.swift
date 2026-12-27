@@ -256,7 +256,7 @@ extension GameLibrary {
         }
 
         let started = Date()
-        let arguments = [session.game.arguments, hidden ? "-silent" : ""].filter { !$0.isEmpty }.joined(separator: " ")
+        let arguments = session.game.isSteamLauncher ? session.game.steamArguments(hidden: hidden) : session.game.arguments
         do {
             let waiting = session
             _ = try session.launch(executable: executable, arguments: arguments,

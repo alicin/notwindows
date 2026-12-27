@@ -227,9 +227,10 @@ extension GameLibrary {
         alert = AppAlert(title: "Steam was closed", message: "\(game.name) needs Steam to start.")
     }
 
-    /// Whether Steam was started hidden for one of its games and none of its windows is on screen.
+    /// Whether Steam is running without a window on screen. One that was asked to show its window gets a moment to do so.
     func isSteamHidden(_ launcherID: UUID) async -> Bool {
-        guard state(of: launcherID).isRunning, heartbeats[launcherID]?.startedHidden == true,
+        guard state(of: launcherID).isRunning, let heartbeat = heartbeats[launcherID],
+              heartbeat.startedHidden == true || heartbeat.start.timeIntervalSinceNow < -20,
               let launcher = game(launcherID), let folder = processTarget(for: launcher) else { return false }
         // The games are inside Steam's folder, but their windows aren't Steam's.
         let games = folder.appendingPathComponent("steamapps", isDirectory: true)

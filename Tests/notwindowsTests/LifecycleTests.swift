@@ -441,7 +441,7 @@ extension LibraryTests {
             #expect(await fake.wait(12) { isIdle(steam) && isIdle(game) })
         }
 
-        @Test func onlyASteamStartedForAGameIsHidden() async throws {
+        @Test func knowsWhenSteamHasNoWindow() async throws {
             let (steam, game) = try fake.addSteam()
             #expect(await !library.isSteamHidden(steam.id))
             library.play(game.id)
@@ -457,7 +457,11 @@ extension LibraryTests {
             #expect(await !library.isSteamHidden(steam.id))
             library.play(steam.id)
             #expect(await fake.wait { isRunning(steam) })
+            #expect(await fake.wait { fake.calls(steam).last?.hasSuffix("-silent steam://open/main") == true })
+            // Its window is on the way.
             #expect(await !library.isSteamHidden(steam.id))
+            library.heartbeats[steam.id]?.start -= 30
+            #expect(await library.isSteamHidden(steam.id))
             library.stop(steam.id, force: true)
             #expect(await fake.wait { isIdle(steam) })
         }
