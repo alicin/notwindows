@@ -71,77 +71,80 @@ struct GameHeaderView: View {
 
                 stats(state)
 
-                HStack(spacing: 10) {
-                    PlayControl(game: game, tint: .white, foreground: .black.opacity(0.85))
+                // In narrow windows, Open Steam goes on a line of its own rather than squeezing the other buttons.
+                FlowLayout(spacing: 10) {
+                    HStack(spacing: 10) {
+                        PlayControl(game: game, tint: .white, foreground: .black.opacity(0.85))
+
+                        Menu {
+                            Section("Windows Tools") {
+                                ForEach(WineTool.allCases) { tool in
+                                    Button(tool.title, systemImage: tool.symbol) { library.open(tool, for: game.id) }
+                                }
+                            }
+                            Section {
+                                Button("Smart Setup…", systemImage: "sparkles", action: showCompat)
+                                Button("Winetricks…", systemImage: "wand.and.stars", action: showWinetricks)
+                                Button("Run Program in Prefix…", systemImage: "play.rectangle") {
+                                    if let url = Panels.chooseFile(message: "Choose a program to run inside \(game.name)'s prefix", types: Panels.windowsExecutableTypes, directory: game.driveC) {
+                                        library.runInPrefix(url, for: game.id)
+                                    }
+                                }
+                            }
+                            Section {
+                                Button("Export Settings…", systemImage: "square.and.arrow.up") { SettingsTransfer.export(game, library: library) }
+                                Button("Import Settings…", systemImage: "square.and.arrow.down") {
+                                    SettingsTransfer.chooseAndImport(into: game, library: library)
+                                }
+                                Button("Share with the Community…", systemImage: "person.2") {
+                                    SettingsTransfer.shareWithCommunity(game, library: library)
+                                }
+                                .disabled(game.executablePath.isEmpty)
+                            }
+                            Section {
+                                Button("Open C: Drive", systemImage: "folder") { NSWorkspace.shared.open(game.driveC) }
+                                Button("Show Last Log", systemImage: "doc.text.magnifyingglass", action: showLog)
+                                Button("Force Quit All Processes", systemImage: "xmark.octagon") { library.stop(game.id, force: true) }
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .accessibilityLabel("Tools")
+                                .font(.system(size: 15, weight: .bold))
+                                .frame(width: 38, height: 38)
+                                .background(.ultraThinMaterial, in: Circle())
+                                .overlay(Circle().strokeBorder(.white.opacity(0.2)))
+                        }
+                        .menuStyle(.button)
+                        .buttonStyle(.plain)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .help("Tools")
+
+                        Button {
+                            library.update(game.id) { $0.isFavorite.toggle() }
+                        } label: {
+                            Image(systemName: game.isFavorite ? "star.fill" : "star")
+                                .accessibilityLabel(game.isFavorite ? "Remove from Favorites" : "Add to Favorites")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(game.isFavorite ? .yellow : .white)
+                                .contentTransition(.symbolEffect(.replace))
+                                .frame(width: 38, height: 38)
+                                .background(.ultraThinMaterial, in: Circle())
+                                .overlay(Circle().strokeBorder(.white.opacity(0.2)))
+                        }
+                        .buttonStyle(.plain)
+                        .symbolEffect(.bounce, value: game.isFavorite)
+                        .help(game.isFavorite ? "Remove from Favorites" : "Add to Favorites")
+                    }
                     if isSteamHidden {
                         PillButton(title: "Open Steam") { library.showSteamWindow(game.id) }
                             .help("Show the window of Steam, which is running in the background")
                     }
-
-                    Menu {
-                        Section("Windows Tools") {
-                            ForEach(WineTool.allCases) { tool in
-                                Button(tool.title, systemImage: tool.symbol) { library.open(tool, for: game.id) }
-                            }
-                        }
-                        Section {
-                            Button("Smart Setup…", systemImage: "sparkles", action: showCompat)
-                            Button("Winetricks…", systemImage: "wand.and.stars", action: showWinetricks)
-                            Button("Run Program in Prefix…", systemImage: "play.rectangle") {
-                                if let url = Panels.chooseFile(message: "Choose a program to run inside \(game.name)'s prefix", types: Panels.windowsExecutableTypes, directory: game.driveC) {
-                                    library.runInPrefix(url, for: game.id)
-                                }
-                            }
-                        }
-                        Section {
-                            Button("Export Settings…", systemImage: "square.and.arrow.up") { SettingsTransfer.export(game, library: library) }
-                            Button("Import Settings…", systemImage: "square.and.arrow.down") {
-                                SettingsTransfer.chooseAndImport(into: game, library: library)
-                            }
-                            Button("Share with the Community…", systemImage: "person.2") {
-                                SettingsTransfer.shareWithCommunity(game, library: library)
-                            }
-                            .disabled(game.executablePath.isEmpty)
-                        }
-                        Section {
-                            Button("Open C: Drive", systemImage: "folder") { NSWorkspace.shared.open(game.driveC) }
-                            Button("Show Last Log", systemImage: "doc.text.magnifyingglass", action: showLog)
-                            Button("Force Quit All Processes", systemImage: "xmark.octagon") { library.stop(game.id, force: true) }
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .accessibilityLabel("Tools")
-                            .font(.system(size: 15, weight: .bold))
-                            .frame(width: 38, height: 38)
-                            .background(.ultraThinMaterial, in: Circle())
-                            .overlay(Circle().strokeBorder(.white.opacity(0.2)))
-                    }
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .help("Tools")
-
-                    Button {
-                        library.update(game.id) { $0.isFavorite.toggle() }
-                    } label: {
-                        Image(systemName: game.isFavorite ? "star.fill" : "star")
-                            .accessibilityLabel(game.isFavorite ? "Remove from Favorites" : "Add to Favorites")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(game.isFavorite ? .yellow : .white)
-                            .contentTransition(.symbolEffect(.replace))
-                            .frame(width: 38, height: 38)
-                            .background(.ultraThinMaterial, in: Circle())
-                            .overlay(Circle().strokeBorder(.white.opacity(0.2)))
-                    }
-                    .buttonStyle(.plain)
-                    .symbolEffect(.bounce, value: game.isFavorite)
-                    .help(game.isFavorite ? "Remove from Favorites" : "Add to Favorites")
                 }
                 .padding(.top, 2)
             }
             .environment(\.colorScheme, .dark)
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .formColumn()
         .padding(.top, 34)

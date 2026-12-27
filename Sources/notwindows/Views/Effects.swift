@@ -431,6 +431,7 @@ struct PlayButtonStyle: ButtonStyle {
         configuration.label
             .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(.white)
+            .fixedSize()
             .padding(.horizontal, 22)
             .frame(height: 38)
             .background {

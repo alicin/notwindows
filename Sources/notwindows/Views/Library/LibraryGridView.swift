@@ -502,6 +502,7 @@ struct PillButton: View {
         Button(action: action) {
             Text(title)
                 .font(.callout.weight(.medium))
+                .fixedSize()
                 .padding(.horizontal, 16)
                 .frame(height: 38)
                 .background(.thinMaterial, in: Capsule())
