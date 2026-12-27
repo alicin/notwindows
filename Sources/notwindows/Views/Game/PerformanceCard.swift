@@ -13,14 +13,14 @@ struct PerformanceCard: View {
             let live = library.performance[gameID]
             // On its own, the last session is already shown in full.
             let results = live == nil && game.rendererResults == [game.lastPerformance] ? [] : game.rendererResults
-            SettingsCard(title: "Measurements", symbol: "gauge.with.needle.fill", tint: .pink, subtitle: "How the game runs on this Mac") {
+            SettingsCard(title: "Performance Stats", symbol: "gauge.with.needle.fill", tint: .pink, subtitle: "How the game runs on this Mac") {
                 if live != nil {
                     StatusPill(text: "Live", symbol: "dot.radiowaves.left.and.right", tint: .green)
                 } else {
                     StatusPill(text: game.isMeasured ? "On" : "Off", tint: game.isMeasured ? .green : .secondary)
                 }
             } content: {
-                ToggleRow(title: "Measure while playing",
+                ToggleRow(title: "Record performance while playing",
                           detail: "Follows the frame rate, CPU, memory and temperatures. They show here while the game runs, and afterwards as averages for each renderer you play with.",
                           isOn: Binding(get: { game.isMeasured }, set: { library.setMeasured($0, for: gameID) }))
                 if game.isMeasured { NoticeRow(Self.caution) }
@@ -57,7 +57,7 @@ struct PerformanceCard: View {
     }
 
     private static let caution: String = {
-        let text = "Measuring can cost a little performance, mostly in games that draw very busy scenes. Turn it off when you don't need it."
+        let text = "Uses slightly more CPU, mostly in games that draw very busy scenes. Turn it off when you don't need it."
         // Hiding Apple's overlay is only known to work from macOS 26.
         if #available(macOS 26, *) { return text }
         return text + " Apple's Metal HUD may show on screen while it's on."
@@ -101,11 +101,11 @@ private struct PerformanceFigures: View {
 
     private var noFrames: String {
         guard let live else { return "Not reported" }
-        return live.logsFrames ? "Measuring…" : "From the next launch"
+        return live.logsFrames ? "Waiting for data…" : "From the next launch"
     }
 
     private func figure(_ title: String, _ symbol: String, _ figure: PerformanceRecord.Figure, now: Double?, note: String? = nil,
-                        missing: String = "Measuring…", format: (Double) -> String) -> some View {
+                        missing: String = "Waiting for data…", format: (Double) -> String) -> some View {
         let isMissing = figure.seconds == 0
         let below = isMissing ? missing : live == nil ? "highest \(format(figure.highest))" : "average \(format(figure.average))"
         return tile(title, symbol, live == nil ? isMissing ? nil : format(figure.average) : now.map(format),
