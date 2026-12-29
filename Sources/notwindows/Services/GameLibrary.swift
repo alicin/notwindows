@@ -10,14 +10,16 @@ enum RunState: Equatable {
     var isRunning: Bool { if case .running = self { true } else { false } }
 }
 
-struct WinetricksJob {
+struct WinetricksJob: Identifiable {
     enum Status: Equatable {
         case preparing, running, succeeded, cancelled
         case failed(Int32)
     }
 
+    let id = UUID()
     let verbs: [String]
     let log: URL
+    let started = Date()
     var status: Status
     var process: Process?
 
@@ -38,16 +40,56 @@ final class GameLibrary {
     private(set) var icons: [UUID: NSImage] = [:]
     private(set) var palettes: [UUID: IconPalette] = [:]
     private(set) var backdrops: [UUID: NSImage] = [:]
+    var covers: [UUID: NSImage] = [:]
+    @ObservationIgnored var coverTask: Task<Void, Never>?
     private(set) var toast: (toast: Toast, gameID: UUID?)?
     private(set) var candidates: [UUID: [ExecutableScanner.Candidate]] = [:]
-    private(set) var winetricksJobs: [UUID: WinetricksJob] = [:]
+    var winetricksJobs: [UUID: WinetricksJob] = [:]
     private(set) var compatReports: [UUID: CompatReport] = [:]
     var linkHandlers: [LinkHandler] = []
     var linkScanCache: [String: (stamp: Date, protocols: [RegisteredProtocol])] = [:]
     private(set) var compatLoading: Set<UUID> = []
     /// What each game's last log showed, read after it exits or when its page opens.
     private(set) var lastRunReports: [UUID: RunDiagnosis] = [:]
-    private var stopRequests: Set<UUID> = []
+    var stopRequests: Set<UUID> = []
+    /// Who owns each busy game's state, and the task doing the work. See GameLibrary+Running.
+    @ObservationIgnored var activities: [UUID: Activity] = [:]
+    @ObservationIgnored var activityTasks: [UUID: Task<Void, Never>] = [:]
+    /// The sessions of running games.
+    @ObservationIgnored var heartbeats: [UUID: SessionHeartbeat] = [:]
+    /// The figures of running games that are measured. See GameLibrary+Performance.
+    var performance: [UUID: LivePerformance] = [:]
+    @ObservationIgnored var measuring: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored var measuringInterval: TimeInterval = 2
+    /// Whether a game is being looked at, which tests can't arrange.
+    @ObservationIgnored var isInFront: (Game) -> Bool = { WineProcesses.isInFront($0.prefixURL) }
+    @ObservationIgnored var isDisplayAsleep = { CGDisplayIsAsleep(CGMainDisplayID()) != 0 }
+    /// Prefixes being set up, by path.
+    @ObservationIgnored var preparations: [String: Preparation] = [:]
+    /// How long a game waits for Steam to sign in.
+    @ObservationIgnored var steamSignInTimeout: TimeInterval = 90
+    /// How long a game gets to close by itself before Stop kills it.
+    @ObservationIgnored var closeGracePeriod: TimeInterval = 5
+    /// Settings from someone else waiting to be reviewed.
+    var pendingImport: PendingImport?
+    /// The way back from imported or reset settings, until notwindows quits.
+    var settingsUndo: [UUID: SettingsUndo] = [:]
+    var appRelease: AppRelease?
+    /// What new games start with, when the player has chosen it.
+    var defaultSettings: GameSettings?
+    /// Picks up games left running, right after notwindows opens.
+    @ObservationIgnored private(set) var resumeTask: Task<Void, Never>?
+    var dismissedUpdates: Set<String> = []
+    @ObservationIgnored private var toastQueue: [(toast: Toast, gameID: UUID?)] = []
+    @ObservationIgnored private var toastTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingWrites: [UUID: Task<Void, Never>] = [:]
+    /// Reads the artwork after the library loads.
+    @ObservationIgnored private(set) var artworkTask: Task<Void, Never>?
+    /// Watches the folders that tell when Steam's games or a prefix's registry change, by path.
+    @ObservationIgnored var folderWatchers: [String: FolderWatcher] = [:]
+    @ObservationIgnored var watcherUpdate: Task<Void, Never>?
+    @ObservationIgnored var linkRefresh: Task<Void, Never>?
+    @ObservationIgnored var linkRefreshIsQueued = false
     var compatSheetGameID: UUID?
     private var knownWinetricksVerbs: Set<String> = []
 
@@ -55,19 +97,30 @@ final class GameLibrary {
     var autoApplyCompat = UserDefaults.standard.object(forKey: "autoApplyCompat") as? Bool ?? true {
         didSet { UserDefaults.standard.set(autoApplyCompat, forKey: "autoApplyCompat") }
     }
+    /// Fetches covers Steam's own client doesn't have from its store.
+    var downloadsCovers = UserDefaults.standard.object(forKey: "downloadsCovers") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(downloadsCovers, forKey: "downloadsCovers")
+            if downloadsCovers, !oldValue { findCovers() }
+        }
+    }
+    /// Tests put things elsewhere.
+    @ObservationIgnored var moveToTrash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+    /// Asks PCGamingWiki where a game keeps its saves. Tests turn it off.
+    @ObservationIgnored var usesWiki = true
     var alert: AppAlert?
 
     let engines: EngineManager
     let runtime: RuntimeManager
 
-    private static let encoder: JSONEncoder = {
+    static let encoder: JSONEncoder = {
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys]
         e.dateEncodingStrategy = .iso8601
         return e
     }()
 
-    private static let decoder: JSONDecoder = {
+    static let decoder: JSONDecoder = {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .iso8601
         return d
@@ -77,51 +130,140 @@ final class GameLibrary {
         self.engines = engines
         self.runtime = runtime
         Paths.ensureDirectories()
+        defaultSettings = Self.readDefaultSettings()
         load()
         syncAllSteamLibraries(announce: false)
         refreshLinkHandlers()
-        startSteamLibraryWatcher()
+        startWatching()
+        resumeTask = Task { await resumeSessions() }
     }
 
     // MARK: Library
 
     func load() {
         let folders = (try? FileManager.default.contentsOfDirectory(at: Paths.games, includingPropertiesForKeys: nil)) ?? []
+        var unreadable: [String] = []
         games = folders.compactMap { folder in
-            guard let data = try? Data(contentsOf: folder.appendingPathComponent("game.json")) else { return nil }
-            return try? Self.decoder.decode(Game.self, from: data)
-        }
-        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        for game in games {
-            if let image = NSImage(contentsOf: game.iconURL) {
-                icons[game.id] = image
-                palettes[game.id] = image.palette()
-                backdrops[game.id] = image.backdrop()
+            let manifest = folder.appendingPathComponent("game.json")
+            guard manifest.exists else { return nil }
+            do {
+                return try Self.decoder.decode(Game.self, from: Data(contentsOf: manifest))
+            } catch {
+                unreadable.append(manifest.path)
+                return nil
             }
         }
+        sortGames()
+        if !unreadable.isEmpty {
+            alert = AppAlert(title: unreadable.count == 1 ? "A game couldn't be loaded" : "\(unreadable.count) games couldn't be loaded",
+                             message: "These files are damaged or can't be opened. Nothing was changed or deleted:\n\n"
+                                + unreadable.map { ($0 as NSString).abbreviatingWithTildeInPath }.joined(separator: "\n"))
+        }
+        artworkTask = Task {
+            await loadArtwork()
+            findCovers()
+        }
     }
+
+    /// Reads every game's artwork off the main thread, so the window doesn't wait for it.
+    private func loadArtwork() async {
+        let games = games
+        let batch = 24
+        for start in stride(from: 0, to: games.count, by: batch) {
+            let part = games[start..<min(start + batch, games.count)]
+            let loaded = await withTaskGroup(of: (UUID, Artwork?).self) { group in
+                for game in part { group.addTask(priority: .userInitiated) { (game.id, Artwork.load(for: game)) } }
+                return await group.reduce(into: [UUID: Artwork]()) { $0[$1.0] = $1.1 }
+            }
+            // An icon set in the meantime is newer than the one read here, and a game can have been removed.
+            show(loaded.filter { icons[$0.key] == nil && self.game($0.key) != nil })
+        }
+    }
+
+    /// Puts artwork on screen in one change per kind, however many games it's for.
+    private func show(_ artwork: [UUID: Artwork]) {
+        guard !artwork.isEmpty else { return }
+        icons.merge(artwork.compactMapValues(\.icon)) { $1 }
+        covers.merge(artwork.compactMapValues(\.cover)) { $1 }
+        palettes.merge(artwork.compactMapValues(\.palette)) { $1 }
+        backdrops.merge(artwork.compactMapValues(\.backdrop)) { $1 }
+    }
+
+    func replaceArtwork(_ artwork: Artwork, for id: UUID) { show([id: artwork]) }
 
     func game(_ id: UUID?) -> Game? {
         guard let id else { return nil }
         return games.first { $0.id == id }
     }
 
+    /// The games to list: those the player hasn't hidden and Steam still has.
+    var shownGames: [Game] { games.filter { $0.libraryStatus == .shown } }
+
+    /// The games that can be played again, the last one first.
+    var recentGames: [Game] {
+        shownGames.filter { $0.lastPlayedAt != nil && !$0.executablePath.isEmpty }.sorted { $0.lastPlayedAt! > $1.lastPlayedAt! }
+    }
+
     func state(of id: UUID) -> RunState { states[id] ?? .idle }
 
     func save(_ game: Game) {
+        store(game)
+        write(game)
+        updateFolderWatchers()
+    }
+
+    /// Changes a game in memory at once and on disk shortly after, for settings that change with every keystroke.
+    func edit(_ id: UUID, _ change: (inout Game) -> Void) {
+        guard let old = game(id) else { return }
+        var game = old
+        change(&game)
+        guard game != old else { return }
+        store(game)
+        pendingWrites[id]?.cancel()
+        pendingWrites[id] = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, let self, let game = self.game(id) else { return }
+            self.write(game)
+        }
+    }
+
+    /// Writes edits that are still waiting, before something reads them or notwindows quits.
+    func flushEdits() {
+        for id in pendingWrites.keys {
+            if let game = game(id) { write(game) }
+        }
+    }
+
+    private func write(_ game: Game) {
+        pendingWrites.removeValue(forKey: game.id)?.cancel()
         do {
             try FileManager.default.createDirectory(at: game.directory, withIntermediateDirectories: true)
             try Self.encoder.encode(game).write(to: game.manifestURL, options: .atomic)
         } catch {
             report("Couldn't save \(game.name)", error)
         }
+    }
+
+    private func store(_ game: Game) {
         if let index = games.firstIndex(where: { $0.id == game.id }) {
+            let isRenamed = games[index].name != game.name
             games[index] = game
+            if isRenamed { sortGames() }
         } else {
             games.append(game)
-            games.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            sortGames()
         }
     }
+
+    private func sortGames() {
+        games.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// The engine the game runs on, which for Steam's games is Steam's. Nil when it isn't installed.
+    func engine(of game: Game) -> Engine? { engines.engine(named: (launcher(of: game) ?? game).engineName) }
+
+    /// The games `engine` runs, including those that follow the default engine or their launcher's.
+    func games(using engine: Engine) -> [Game] { games.filter { self.engine(of: $0)?.name == engine.name } }
 
     func update(_ id: UUID, _ change: (inout Game) -> Void) {
         guard var game = game(id) else { return }
@@ -129,27 +271,37 @@ final class GameLibrary {
         save(game)
     }
 
-    func remove(_ game: Game) {
-        if game.isSteamLauncher {
-            for child in steamGames(of: game.id) { remove(child) }
+    /// Moves the game's folder, with its prefix unless others use it, to the Trash. Returns false if it's still there.
+    @discardableResult
+    func remove(_ game: Game) -> Bool {
+        if let user = activeUser(of: game) {
+            reportInUse(game, by: user, before: "remove")
+            return false
         }
+        if game.isSteamLauncher {
+            for child in steamGames(of: game.id) where !remove(child) { return false }
+        }
+        flushEdits()
         do {
             try handOffPrefix(of: game)
         } catch {
             report("Couldn't keep \(game.name)'s prefix for the games that share it", error)
-            return
+            return false
         }
         do {
-            try FileManager.default.trashItem(at: game.directory, resultingItemURL: nil)
+            try moveToTrash(game.directory)
         } catch {
             report("Couldn't move \(game.name) to the Trash", error)
-            return
+            return false
         }
         games.removeAll { $0.id == game.id }
         icons[game.id] = nil
+        covers[game.id] = nil
         palettes[game.id] = nil
         backdrops[game.id] = nil
         states[game.id] = nil
+        updateFolderWatchers()
+        return true
     }
 
     func setIcon(_ image: NSImage?, for id: UUID) {
@@ -157,21 +309,39 @@ final class GameLibrary {
         if let image, let png = image.pngData() {
             try? FileManager.default.createDirectory(at: game.directory, withIntermediateDirectories: true)
             try? png.write(to: game.iconURL)
-            let stored = NSImage(data: png)
-            icons[id] = stored
-            palettes[id] = stored?.palette()
-            backdrops[id] = stored?.backdrop()
+            icons[id] = NSImage(data: png)
+            let icon = icons[id]
+            Task {
+                // Works out the colours and backdrop, and keeps them for next time.
+                guard let artwork = await Task.detached(priority: .userInitiated, operation: { Artwork.load(for: game) }).value,
+                      icons[id] === icon else { return }
+                show([id: artwork])
+            }
         } else {
             try? FileManager.default.removeItem(at: game.iconURL)
+            try? FileManager.default.removeItem(at: game.artworkCacheURL)
             icons[id] = nil
-            palettes[id] = nil
-            backdrops[id] = nil
+            if covers[id] == nil {
+                palettes[id] = nil
+                backdrops[id] = nil
+            }
         }
     }
 
-    func refreshIconFromExecutable(_ id: UUID) {
-        guard let url = game(id)?.executableURL, let image = PEIconExtractor.image(fromExecutableAt: url) else { return }
-        setIcon(image, for: id)
+    /// Takes the icon out of a program, the game's own unless told otherwise, in the background: some are gigabytes
+    /// and on slow drives. `fallback` is used when it has none; otherwise the icon stays as it is.
+    func refreshIconFromExecutable(_ id: UUID, from program: URL? = nil, fallback: NSImage? = nil) {
+        guard let url = program ?? game(id)?.executableURL else {
+            if let fallback { setIcon(fallback, for: id) }
+            return
+        }
+        Task {
+            let found = await Task.detached(priority: .userInitiated) { PEIconExtractor.icoData(fromExecutableAt: url) }.value
+            // Meanwhile another executable can have been chosen.
+            guard program != nil || game(id)?.executableURL == url else { return }
+            let image = found.flatMap { NSImage(data: $0) }
+            if let image = image?.isValid == true ? image : fallback { setIcon(image, for: id) }
+        }
     }
 
     // MARK: Adding games
@@ -181,17 +351,14 @@ final class GameLibrary {
         var game = Game(name: name ?? Self.suggestedName(for: executable), executablePath: executable.path)
         game.engineName = engine
         if let prefix { shareGame(&game, prefix: prefix) }
-        if WineRosetta.isLegacyWoW(executable) {
-            game.settings.wineRosetta = true
-            game.settings.direct3D9Backend = .d9vk
-        }
+        game.settings = startingSettings(for: game)
         save(game)
         refreshIconFromExecutable(game.id)
         let id = game.id
         Task {
             // Smart Setup goes first, so a suggested engine (a 32-bit one, say) is in place when the prefix is made.
             await analyzeCompatibility(id, autoApply: autoApplyCompat)
-            await prepare(id)
+            await prepareInBackground(id)
             syncSteamLibrary(id)
         }
         return game
@@ -202,28 +369,11 @@ final class GameLibrary {
         var created = Game(name: name)
         created.engineName = engine
         if let prefix { shareGame(&created, prefix: prefix) }
+        created.settings = startingSettings(for: created)
         let game = created
         save(game)
-        if let image = PEIconExtractor.image(fromExecutableAt: setup) { setIcon(image, for: game.id) }
-        Task {
-            guard await prepare(game.id), let session = session(for: game.id) else { return }
-            states[game.id] = .preparing("Running installer…")
-            let started = Date()
-            do {
-                _ = try await session.run(executable: setup, log: game.lastLogURL)
-                // With another game running in the prefix the Wine server never goes idle, so trust the installer's
-                // own process to last until it's done.
-                if !prefixMates(of: game).contains(where: { state(of: $0.id).isBusy }) {
-                    states[game.id] = .preparing("Waiting for installer to finish…")
-                    await session.waitUntilIdle()
-                }
-            } catch {
-                report("The installer couldn't start", error)
-            }
-            states[game.id] = .idle
-            scanForExecutables(game.id, createdAfter: started)
-            show(Toast(symbol: "checkmark.circle.fill", title: "Installer finished", detail: "Pick \(name)'s executable to finish adding it.", tint: .green), for: game.id)
-        }
+        refreshIconFromExecutable(game.id, from: setup)
+        runInstaller(setup, for: game.id)
         return game
     }
 
@@ -231,11 +381,7 @@ final class GameLibrary {
         do {
             let result = try WrapperImporter.importWrapper(at: app)
             save(result.game)
-            if result.game.executableURL.map({ PEIconExtractor.image(fromExecutableAt: $0) }) != nil {
-                refreshIconFromExecutable(result.game.id)
-            } else if let icon = result.icon {
-                setIcon(icon, for: result.game.id)
-            }
+            refreshIconFromExecutable(result.game.id, fallback: result.icon)
             if result.game.executablePath.isEmpty { scanForExecutables(result.game.id) }
         } catch {
             report("Couldn't import \(app.lastPathComponent)", error)
@@ -262,7 +408,7 @@ final class GameLibrary {
             }
         }
         candidates[id] = nil
-        if icons[id] == nil || PEIconExtractor.image(fromExecutableAt: url) != nil { refreshIconFromExecutable(id) }
+        refreshIconFromExecutable(id)
         Task {
             await analyzeCompatibility(id, autoApply: autoApplyCompat)
             syncSteamLibrary(id)
@@ -277,7 +423,7 @@ final class GameLibrary {
     }
 
     func compatState(_ id: UUID) -> CompatState {
-        let engine = game(id).flatMap { engines.engine(named: launcher(of: $0)?.engineName ?? $0.engineName) }
+        let engine = game(id).flatMap(engine)
         // Wine treats the display with the menu bar as the primary one, and games go full screen there.
         return CompatState(installedVerbs: installedWinetricksVerbs(id), engineName: engine?.name,
                            installedEngines: engines.installed.map(\.name), screenSize: NSScreen.screens.first?.frame.size)
@@ -311,6 +457,7 @@ final class GameLibrary {
             guard let game = game(id) else { return }
             report = await analyze(game, match: match)
             compatReports[id] = report
+            findCovers(for: [id])
             guard autoApply else { return }
             let state = compatState(id)
             let settings = report.suggestions.filter {
@@ -336,13 +483,12 @@ final class GameLibrary {
 
     private func analyze(_ game: Game, match: CompatMatch?) async -> CompatReport {
         let steamMatch = game.steamAppID.map { CompatMatch(title: game.name, steamAppID: $0, umuID: nil, store: "steam") }
-        let engine = engines.engine(named: launcher(of: game)?.engineName ?? game.engineName)
         // The game's own Steam client first, then any other in the library, which may know the app too.
         let clients = ([launcher(of: game)] + games.filter(\.isSteamLauncher)).compactMap { $0 }
         var seen = Set<String>()
-        let appInfo = clients.compactMap { SteamAppInfo.file(inPrefix: $0.prefixURL) }.filter { seen.insert($0.path).inserted }
+        let prefixes = clients.map(\.prefixURL).filter { seen.insert($0.path).inserted }
         return await CompatAdvisor.analyze(game: game, knownVerbs: knownWinetricksVerbs, preferredMatch: match ?? steamMatch,
-                                           supportsRosettaX87: engine?.capabilities.rosettaX87 ?? true, appInfoFiles: appInfo)
+                                           supportsRosettaX87: engine(of: game)?.capabilities.rosettaX87 ?? true, steamPrefixes: prefixes)
     }
 
     /// Applies setting changes in one save and queues any winetricks installs.
@@ -373,7 +519,7 @@ final class GameLibrary {
         let pending = game.settings.iniEdits.filter(\.isPending)
         let files = Dictionary(grouping: pending) { game.path(forWindowsPath: $0.setting.file) }
         for (file, edits) in files {
-            guard let file else { continue }
+            guard let file, edits.allSatisfy({ ImportSafety.allows($0.setting) }) else { continue }
             do {
                 let values = edits.map { (section: $0.setting.section, key: $0.setting.key, value: state.expand($0.setting.value)) }
                 if try IniEditor.apply(values, to: file) { landed.formUnion(edits.map(\.id)) }
@@ -389,21 +535,47 @@ final class GameLibrary {
         }
     }
 
+    nonisolated private static let genericWords: Set<String> = [
+        "game", "launcher", "launch", "start", "protected", "play", "setup", "install", "installer", "main", "bin", "binaries", "win", "x", "shipping", "client",
+    ]
+    nonisolated private static let sharedFolderNames: Set<String> = [
+        "drive_c", "games", "downloads", "desktop", "documents", "applications", "program files", "program files (x86)", "common", "users", "volumes",
+    ]
+
+    /// Whether a name is made up only of words like "game", "launcher" and "x64", so it doesn't name the game.
+    nonisolated private static func isGenericName(_ name: String) -> Bool {
+        let words = name.replacingOccurrences(of: #"([a-z])([A-Z])"#, with: "$1 $2", options: .regularExpression)
+            .lowercased().split { !$0.isLetter }.map(String.init)
+        return words.allSatisfy(genericWords.contains)
+    }
+
     nonisolated static func suggestedName(for executable: URL) -> String {
         let stem = executable.deletingPathExtension().lastPathComponent
         if stem.lowercased() == "steam" { return "Steam" }
-        let generic = ["game", "launcher", "start", "play", "setup", "install", "main", "bin", "win64", "win32", "x64", "binaries"]
         var name = stem
         var folder = executable.deletingLastPathComponent()
-        while generic.contains(where: { name.lowercased().hasPrefix($0) }) || generic.contains(name.lowercased()) {
+        while isGenericName(name) {
             let candidate = folder.lastPathComponent
-            guard !candidate.isEmpty, candidate != "/", candidate != "drive_c" else { break }
+            // Past the game's own folders there are only shared ones, whose names say nothing about it.
+            guard !candidate.isEmpty, candidate != "/", folder.standardizedFileURL != FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL,
+                  !sharedFolderNames.contains(candidate.lowercased()) else { name = stem; break }
             name = candidate
             folder = folder.deletingLastPathComponent()
         }
-        return name
+        let cleaned = name
             .replacingOccurrences(of: "_", with: " ")
+            .replacingOccurrences(of: #"(?i)^(setup|install(er)?)[ -]+(?=\S)"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"(?i)[ -]?(win64[- ]shipping|setup|installer)$"#, with: "", options: .regularExpression)
+        return spelledByFolder(cleaned.trimmingCharacters(in: .whitespaces).isEmpty ? stem : cleaned, of: executable)
+    }
+
+    /// Folders often spell a game's name better than its program does: `Hollow Knight/hollow_knight.exe`.
+    nonisolated private static func spelledByFolder(_ name: String, of executable: URL) -> String {
+        func letters(_ text: String) -> String { text.lowercased().filter { $0.isLetter || $0.isNumber } }
+        func words(_ text: String) -> Int { text.split(separator: " ").count }
+        return executable.deletingLastPathComponent().pathComponents.suffix(3).last {
+            letters($0) == letters(name) && (words($0) > words(name) || words($0) == words(name) && name == name.lowercased() && $0 != $0.lowercased())
+        } ?? name
     }
 
     // MARK: Running
@@ -432,7 +604,7 @@ final class GameLibrary {
             return nil
         }
         guard self.runtime.isRosettaInstalled else {
-            alert = AppAlert(title: "Rosetta is required", message: "Wine engines are Intel builds. Install Rosetta by running:\n\nsoftwareupdate --install-rosetta --agree-to-license")
+            alert = AppAlert(title: "Rosetta is required", message: "Wine engines are Intel builds, which need Apple's Rosetta. Install it from the library page or Settings › Runtime.")
             return nil
         }
         var session = WineSession(game: game, engine: engine, runtime: runtime)
@@ -440,148 +612,23 @@ final class GameLibrary {
         return session
     }
 
-    /// Creates the prefix and syncs registry-backed settings. Returns false if something failed.
-    @discardableResult
-    func prepare(_ id: UUID) async -> Bool {
-        guard let session = session(for: id) else { return false }
-        if let is32Bit = session.game.isPrefix32Bit, is32Bit != session.engine.isWin32Only {
-            let engine = session.engine.displayName
-            alert = AppAlert(
-                title: "\(session.game.name)'s prefix doesn't fit its engine",
-                message: is32Bit
-                    ? "The prefix is 32-bit, which \(engine) can't run. Pick a 32-bit engine, or reset the prefix in Advanced settings."
-                    : "\(engine) only runs 32-bit programs, but the prefix is 64-bit. Reset the prefix in Advanced settings to make a 32-bit one, or pick another engine."
-            )
-            return false
-        }
-        let previous = state(of: id)
-        defer { states[id] = previous }
-
-        do {
-            if !session.game.isPrefixInitialized {
-                states[id] = .preparing("Setting up Windows…")
-                try? FileManager.default.removeItem(at: session.game.lastLogURL)
-                try await session.initializePrefix(log: session.game.lastLogURL)
-            }
-            let fingerprint = session.game.settings.registryFingerprint
-            // A game still waiting for its executable has no name to scope settings to, and writing them prefix-wide
-            // would overwrite the other games' settings.
-            let canApply = !session.scopesRegistryToApp || session.game.executableURL != nil
-            if canApply, session.game.appliedRegistryFingerprint != fingerprint || session.game.appliedRegistryEngine != session.engine.name {
-                states[id] = .preparing("Applying settings…")
-                try await session.applyRegistry(log: session.game.lastLogURL)
-                update(id) {
-                    $0.appliedRegistryFingerprint = fingerprint
-                    $0.appliedRegistryEngine = session.engine.name
-                }
-            }
-            return true
-        } catch {
-            report("Couldn't prepare \(session.game.name)", error)
-            return false
-        }
-    }
-
-    func play(_ id: UUID) {
-        guard state(of: id) == .idle, let game = game(id) else { return }
-        guard let executable = game.executableURL, executable.exists else {
-            alert = AppAlert(title: "Executable not found", message: "Choose the game's executable in its General settings.")
-            return
-        }
-        states[id] = .preparing(game.isSteamGame ? "Starting Steam…" : "Starting…")
-        Task { await launch(id) }
-    }
-
-    /// Launches a game whose state is already `.preparing`. Returns false if it couldn't start.
-    @discardableResult
-    func launch(_ id: UUID, extraArguments: String = "") async -> Bool {
-        guard let game = game(id), let executable = game.executableURL else {
-            states[id] = .idle
-            return false
-        }
-        if game.isSteamGame {
-            guard await ensureSteamRunning(for: game) else {
-                states[id] = .idle
-                return false
-            }
-            writeSteamAppIDFile(for: game)
-            states[id] = .preparing("Starting…")
-        }
-        guard await prepare(id), var session = session(for: id) else {
-            states[id] = .idle
-            return false
-        }
-        if session.game.isSteamGame { await applySteamInstallScript(for: session.game, session: session) }
-        applyIniEdits(id)
-        if session.game.settings.rosettaX87 && session.engine.capabilities.rosettaX87 {
-            do {
-                try RosettaX87.prepare(session.engine)
-                session.x87Loader = try RosettaX87.install()
-            } catch {
-                states[id] = .idle
-                report("Couldn't set up rosettax87", error)
-                return false
-            }
-        }
-        let log = session.game.lastLogURL
-        try? FileManager.default.removeItem(at: log)
-        writeLogHeader(session, to: log)
-        for folder in ["dxmt", "dxvk"] {
-            try? FileManager.default.createDirectory(at: session.game.cacheDirectory.appendingPathComponent(folder), withIntermediateDirectories: true)
-        }
-
-        do {
-            try WineRosetta.sync(
-                directory: executable.deletingLastPathComponent(),
-                enabled: session.game.settings.wineRosetta,
-                dll: WineRosetta.bundledDLL,
-                d9vk: session.game.settings.direct3D9Backend == .d9vk ? WineRosetta.d9vkDLL(in: session.runtime, settings: session.game.settings) : nil
-            )
-        } catch {
-            states[id] = .idle
-            report("Couldn't set up winerosetta", error)
-            return false
-        }
-
-        let started = Date()
-        let arguments = [session.game.arguments, extraArguments].filter { !$0.isEmpty }.joined(separator: " ")
-        do {
-            _ = try session.launch(executable: executable, arguments: arguments,
-                                   directory: session.game.resolvedWorkingDirectory, log: log) { status in
-                Task { @MainActor in
-                    if let game = self.game(id), game.isSteamGame || !self.prefixMates(of: game).isEmpty {
-                        if let fragment = self.processFragment(for: game) { await self.waitForExit(matching: fragment) }
-                    } else {
-                        await session.waitUntilIdle()
-                    }
-                    self.finishRun(id, started: started, status: status)
-                }
-            }
-            stopRequests.remove(id)
-            states[id] = .running(since: started)
-            update(id) { $0.lastPlayedAt = started }
-            show(Toast(symbol: "play.fill", title: "Launching \(game.name)", detail: game.settings.direct3DBackend.title), for: id)
-            return true
-        } catch {
-            states[id] = .idle
-            report("Couldn't launch \(game.name)", error)
-            return false
-        }
-    }
-
-    private func finishRun(_ id: UUID, started: Date, status: Int32) {
-        guard state(of: id).isRunning else { return }
-        states[id] = .idle
-        let elapsed = Date().timeIntervalSince(started)
-        recordSession(PlaySession(start: started, duration: elapsed, exitCode: status, wasStopped: stopRequests.remove(id) != nil), for: id)
-    }
-
-    func recordSession(_ session: PlaySession, for id: UUID) {
+    /// `heartbeat` knows what the game was launched with; without it, its current settings are taken.
+    func recordSession(_ session: PlaySession, heartbeat: SessionHeartbeat? = nil, for id: UUID, announce: Bool = true) {
         let elapsed = session.duration
+        if let game = game(id) { try? FileManager.default.removeItem(at: game.heartbeatURL) }
+        let performance = heartbeat?.performance.flatMap { $0.isWorthKeeping ? $0 : nil }
         update(id) { game in
             game.totalPlaytime += elapsed
             game.lastSession = session
-            if session.isLong { game.knownGood = KnownGoodSetup(game: game, session: session) }
+            // Until now this was when it started. Steam keeps that, or quitting it after a game would make Steam the last
+            // one played.
+            if !game.isSteamLauncher { game.lastPlayedAt = heartbeat?.lastSeen ?? session.start.addingTimeInterval(elapsed) }
+            if let performance { game.keep(performance) }
+            // A session that ended in an error doesn't replace a setup that worked. Some games always end that way, so
+            // without one it still counts.
+            if session.isLong, !session.endedInError || game.knownGood == nil {
+                game.knownGood = (heartbeat?.setup ?? KnownGoodSetup(game: game)).proven(by: session)
+            }
         }
         refreshLinkHandlers()
         if let game = game(id), game.isSteamLauncher {
@@ -589,15 +636,17 @@ final class GameLibrary {
             return
         }
         Task {
+            if heartbeat?.logsFrames == true, let log = game(id)?.lastLogURL { await Task.detached(priority: .utility) { FrameLog.clean(log) }.value }
             await diagnoseLastRun(id)
-            guard let game = game(id) else { return }
+            guard announce, let game = game(id) else { return }
             let fixes = lastRunReports[id]?.suggestions.count ?? 0
             if session.isQuickCrash {
                 let detail = fixes > 0 ? "Found \(fixes) possible fix\(fixes == 1 ? "" : "es") in the log" : "See the General tab for what the log shows"
                 show(Toast(symbol: "exclamationmark.triangle.fill", title: "\(game.name) quit after \(Int(elapsed.rounded())) s", detail: detail, tint: .orange), for: id)
             } else {
                 let played = elapsed < 60 ? "a quick session" : Format.playtime(elapsed)
-                show(Toast(symbol: "flag.checkered", title: "Finished \(game.name)", detail: "Played \(played) · \(Format.playtime(game.totalPlaytime)) total"), for: id)
+                let frames = performance.flatMap { $0.frameRate.seconds > 0 ? " · \(Int($0.frameRate.average.rounded())) fps on average" : nil } ?? ""
+                show(Toast(symbol: "flag.checkered", title: "Finished \(game.name)", detail: "Played \(played)\(frames) · \(Format.playtime(game.totalPlaytime)) total"), for: id)
             }
         }
     }
@@ -641,135 +690,23 @@ final class GameLibrary {
         applyIniEdits(id)
     }
 
-    func stop(_ id: UUID) {
-        stopRequests.insert(id)
-        if let game = game(id), game.isSteamGame || prefixMates(of: game).contains(where: { state(of: $0.id).isBusy }) {
-            killProcesses(of: game)
-            return
-        }
-        guard let session = session(for: id) else { return }
-        Task { await session.killAll() }
-    }
-
-    func stopAll() {
-        for (id, state) in states where state.isBusy { stop(id) }
-    }
-
-    var runningCount: Int { states.values.filter(\.isRunning).count }
-
-    func open(_ tool: WineTool, for id: UUID) {
-        Task {
-            guard await prepare(id), let session = session(for: id) else { return }
-            do { try session.open(tool, log: session.game.logsDirectory.appendingPathComponent("tools.log")) }
-            catch { report("Couldn't open \(tool.title)", error) }
-        }
-    }
-
-    /// Runs a one-off program (patch, installer, mod tool) inside the game's prefix.
-    func runInPrefix(_ executable: URL, for id: UUID) {
-        Task {
-            guard await prepare(id), let session = session(for: id) else { return }
-            states[id] = .preparing("Running \(executable.lastPathComponent)…")
-            _ = try? await session.run(executable: executable, log: session.game.logsDirectory.appendingPathComponent("tools.log"))
-            await session.waitUntilIdle()
-            states[id] = .idle
-        }
-    }
-
-    func startWinetricks(_ verbs: [String], force: Bool, unattended: Bool, for id: UUID) {
-        guard !verbs.isEmpty, winetricksJobs[id]?.isRunning != true else { return }
-        let log = game(id)?.logsDirectory.appendingPathComponent("winetricks.log")
-            ?? Paths.tools.appendingPathComponent("winetricks.log")
-        try? FileManager.default.removeItem(at: log)
-        winetricksJobs[id] = WinetricksJob(verbs: verbs, log: log, status: .preparing)
-
-        Task {
-            guard await prepare(id), let session = session(for: id) else {
-                winetricksJobs[id]?.status = .failed(-1)
-                return
-            }
-            let previous = state(of: id)
-            states[id] = .preparing("Winetricks: \(verbs.joined(separator: " "))…")
-            do {
-                let script = try await runtime.winetricksScript()
-                let process = try session.startWinetricks(script: script, verbs: verbs, force: force, unattended: unattended, log: log) { status in
-                    Task { @MainActor in
-                        await session.waitUntilIdle()
-                        self.finishWinetricks(id, status: status, restoring: previous)
-                    }
-                }
-                winetricksJobs[id]?.process = process
-                winetricksJobs[id]?.status = .running
-            } catch {
-                winetricksJobs[id]?.status = .failed(-1)
-                states[id] = previous
-                report("Winetricks failed", error)
-            }
-        }
-    }
-
-    private func finishWinetricks(_ id: UUID, status: Int32, restoring previous: RunState) {
-        guard var job = winetricksJobs[id] else { return }
-        // Verbs like dotnet48 switch the prefix's Windows version; re-apply the game's own settings on next launch.
-        update(id) { $0.appliedRegistryFingerprint = nil }
-        if job.status != .cancelled { job.status = status == 0 ? .succeeded : .failed(status) }
-        job.process = nil
-        winetricksJobs[id] = job
-        if state(of: id).isRunning == false { states[id] = previous.isRunning ? .idle : previous }
-        let name = game(id)?.name ?? "game"
-        switch job.status {
-        case .succeeded:
-            show(Toast(symbol: "checkmark.circle.fill", title: "Winetricks finished", detail: "Installed \(job.verbs.joined(separator: ", ")) into \(name)", tint: .green), for: id)
-        case .failed(let code):
-            show(Toast(symbol: "exclamationmark.triangle.fill", title: "Winetricks failed", detail: "Exit status \(code). Check the log for details.", tint: .orange), for: id)
-        default:
-            break
-        }
-    }
-
-    /// Stops a running winetricks job, including any installer it spawned inside the prefix.
-    func cancelWinetricks(_ id: UUID) {
-        guard let job = winetricksJobs[id], job.isRunning else { return }
-        winetricksJobs[id]?.status = .cancelled
-        job.process?.terminate()
-        if let session = session(for: id) { Task { await session.killAll() } }
-    }
-
-    func clearWinetricksJob(_ id: UUID) {
-        if winetricksJobs[id]?.isRunning != true { winetricksJobs[id] = nil }
-    }
-
-    /// Wipes and recreates a managed prefix. Installed games inside it are lost.
-    func resetPrefix(_ id: UUID) {
-        guard let game = game(id), game.externalPrefixPath == nil else { return }
-        Task {
-            if let session = session(for: id) { await session.killAll() }
-            try? FileManager.default.trashItem(at: game.prefixURL, resultingItemURL: nil)
-            update(id) { $0.appliedRegistryFingerprint = nil }
-            await prepare(id)
-        }
-    }
-
-    private func writeLogHeader(_ session: WineSession, to log: URL) {
-        let env = session.environment
-        let keys = env.keys.sorted().filter { !["HOME", "USER", "LOGNAME", "TMPDIR", "SHELL", "SSH_AUTH_SOCK", "__CF_USER_TEXT_ENCODING"].contains($0) }
-        var header = "notwindows launch \(ISO8601DateFormatter().string(from: Date()))\n"
-        header += "Game: \(session.game.name)\nEngine: \(session.engine.name)\nRuntime: \(session.runtime.name)\n"
-        header += "Executable: \(session.game.executablePath) \(session.game.arguments)\n\n"
-        header += keys.map { "\($0)=\(env[$0] ?? "")" }.joined(separator: "\n") + "\n\n"
-        try? FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? header.write(to: log, atomically: true, encoding: .utf8)
-    }
-
     func show(_ toast: Toast, for id: UUID? = nil) {
-        self.toast = (toast, id)
-        Task {
-            try? await Task.sleep(for: .seconds(3.2))
-            if self.toast?.toast.id == toast.id { self.toast = nil }
+        toastQueue.append((toast, id))
+        guard toastTask == nil else { return }
+        toastTask = Task {
+            while !toastQueue.isEmpty {
+                self.toast = toastQueue.removeFirst()
+                // Less time each when more are waiting.
+                try? await Task.sleep(for: .seconds(toastQueue.isEmpty ? 3.2 : 2))
+                self.toast = nil
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            toastTask = nil
         }
     }
 
     func report(_ title: String, _ error: Error) {
+        guard !error.isCancellation else { return }
         alert = AppAlert(title: title, message: error.localizedDescription)
     }
 }

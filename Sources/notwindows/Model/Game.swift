@@ -24,6 +24,35 @@ struct Game: Codable, Identifiable, Hashable {
     var installDirectory: String?
     var lastSession: PlaySession?
     var knownGood: KnownGoodSetup?
+    var libraryStatus = LibraryStatus.shown
+    /// Identifies the Steam install script last run for the game, which only needs running again when it changes.
+    var appliedInstallScript: String?
+    var coverChoice = CoverChoice.automatic
+    /// Whether to follow the game's frame rate, temperatures, processor and memory use while it runs. Not one of its
+    /// settings, since it says nothing about how the game runs.
+    var isMeasured = false
+    /// What its last measured session used.
+    var lastPerformance: PerformanceRecord?
+    /// The latest proper session with each renderer, to compare them.
+    var rendererResults: [PerformanceRecord] = []
+
+    /// Where the game's cover comes from.
+    enum CoverChoice: String, Codable {
+        /// Steam's, when there is one.
+        case automatic
+        case custom
+        /// Always the design made from the icon.
+        case none
+    }
+
+    /// Whether the library lists the game. Its settings and playtime are kept either way.
+    enum LibraryStatus: String, Codable {
+        case shown
+        /// Hidden by the player.
+        case hidden
+        /// No longer installed in Steam, or on a drive that isn't connected.
+        case uninstalled
+    }
 
     init(name: String, executablePath: String = "", settings: GameSettings = GameSettings()) {
         self.name = name
@@ -52,16 +81,29 @@ struct Game: Codable, Identifiable, Hashable {
         installDirectory = try c.decodeIfPresent(String.self, forKey: .installDirectory)
         lastSession = try? c.decodeIfPresent(PlaySession.self, forKey: .lastSession)
         knownGood = try? c.decodeIfPresent(KnownGoodSetup.self, forKey: .knownGood)
+        appliedInstallScript = try? c.decodeIfPresent(String.self, forKey: .appliedInstallScript)
+        coverChoice = (try? c.decodeIfPresent(CoverChoice.self, forKey: .coverChoice)) ?? .automatic
+        libraryStatus = (try? c.decodeIfPresent(LibraryStatus.self, forKey: .libraryStatus)) ?? .shown
+        isMeasured = (try? c.decodeIfPresent(Bool.self, forKey: .isMeasured)) ?? false
+        lastPerformance = try? c.decodeIfPresent(PerformanceRecord.self, forKey: .lastPerformance)
+        rendererResults = (try? c.decodeIfPresent([PerformanceRecord].self, forKey: .rendererResults)) ?? []
     }
 
     /// Whether the game runs the way it did in its last known good session.
     var isKnownGood: Bool { knownGood.map { $0.matches(self) } ?? false }
+
+    /// The name without the characters a file's name can't have.
+    var fileName: String {
+        name.replacingOccurrences(of: #"[/:\\\p{Cntrl}]+"#, with: "-", options: .regularExpression).trimmingCharacters(in: CharacterSet(charactersIn: " ."))
+    }
 
     var directory: URL { Paths.games.appendingPathComponent(id.uuidString, isDirectory: true) }
     var manifestURL: URL { directory.appendingPathComponent("game.json") }
     var iconURL: URL { directory.appendingPathComponent("icon.png") }
     var logsDirectory: URL { directory.appendingPathComponent("Logs", isDirectory: true) }
     var lastLogURL: URL { logsDirectory.appendingPathComponent("last-run.log") }
+    /// For programs run in the prefix other than the game.
+    var toolsLogURL: URL { logsDirectory.appendingPathComponent("tools.log") }
     var cacheDirectory: URL { directory.appendingPathComponent("Cache", isDirectory: true) }
 
     var prefixURL: URL {
@@ -77,13 +119,18 @@ struct Game: Codable, Identifiable, Hashable {
 
     /// Whether the existing prefix is 32-bit, read from the `#arch=` line Wine writes at the top of system.reg.
     var isPrefix32Bit: Bool? {
-        guard let handle = try? FileHandle(forReadingFrom: prefixURL.appendingPathComponent("system.reg")) else { return nil }
-        defer { try? handle.close() }
-        let head = String(decoding: (try? handle.read(upToCount: 512)) ?? Data(), as: UTF8.self)
-        if head.contains("#arch=win32") { return true }
-        if head.contains("#arch=win64") { return false }
-        return nil
+        Self.architectures.value(of: prefixURL.appendingPathComponent("system.reg")) { file in
+            guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+            defer { try? handle.close() }
+            let head = String(decoding: (try? handle.read(upToCount: 512)) ?? Data(), as: UTF8.self)
+            if head.contains("#arch=win32") { return true }
+            if head.contains("#arch=win64") { return false }
+            return nil
+        }
     }
+
+    private static let architectures = FileCache<Bool?>()
+
     var executableURL: URL? { executablePath.isEmpty ? nil : URL(fileURLWithPath: executablePath) }
 
     /// Steam's install folder for the game, or else the executable's folder.
@@ -94,35 +141,44 @@ struct Game: Codable, Identifiable, Hashable {
     /// An existing file in the install folder, matching each part of `path` (either slash) regardless of case.
     func installFile(_ path: String) -> URL? {
         guard let folder = installFolder else { return nil }
-        let url = Self.resolve(path, in: folder)
-        return url.exists ? url : nil
+        guard let url = Self.resolve(path, in: folder), url.exists else { return nil }
+        return url
+    }
+
+    /// The folder of the prefix's Windows user.
+    var userFolder: URL? {
+        let users = driveC.appendingPathComponent("users", isDirectory: true)
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: users.path)) ?? []).filter { $0 != "Public" }
+        let user = names.contains(NSUserName()) ? NSUserName() : names.sorted().first
+        return user.map { users.appendingPathComponent($0, isDirectory: true) }
     }
 
     /// The prefix user's Documents folder, which Wine links to the Mac's own Documents.
     var documentsFolder: URL? {
-        let users = driveC.appendingPathComponent("users", isDirectory: true)
-        let names = ((try? FileManager.default.contentsOfDirectory(atPath: users.path)) ?? []).filter { $0 != "Public" }
-        let user = names.contains(NSUserName()) ? NSUserName() : names.sorted().first
-        guard let user else { return nil }
-        let home = users.appendingPathComponent(user, isDirectory: true)
+        guard let home = userFolder else { return nil }
         // Wine before 5.0 called it "My Documents".
         return ["Documents", "My Documents"].map { home.appendingPathComponent($0, isDirectory: true) }.first(where: \.exists)
     }
 
-    /// The Mac path of a %DOCUMENTS% or %INSTALLDIR% Windows path, or nil when the folder it starts from is unknown.
+    /// The Mac path of a %DOCUMENTS% or %INSTALLDIR% Windows path. Nil when the folder it starts from is unknown or
+    /// the path leads out of it, by `..` or through a link.
     func path(forWindowsPath path: String) -> URL? {
         for (placeholder, folder) in [("%DOCUMENTS%", documentsFolder), ("%INSTALLDIR%", installFolder)]
         where path.range(of: placeholder, options: [.anchored, .caseInsensitive]) != nil {
             guard let folder else { return nil }
-            return Self.resolve(String(path.dropFirst(placeholder.count)), in: folder)
+            guard let url = Self.resolve(String(path.dropFirst(placeholder.count)), in: folder),
+                  url.isInside(folder) else { return nil }
+            return url
         }
         return nil
     }
 
     /// Follows `path` (either slash) from `folder`, matching each existing part regardless of case as Windows does.
-    static func resolve(_ path: String, in folder: URL) -> URL {
+    /// Nil for paths containing `..`.
+    static func resolve(_ path: String, in folder: URL) -> URL? {
         var url = folder
-        for part in path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init) {
+        for part in path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init) where part != "." {
+            guard part != ".." else { return nil }
             let names = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
             url.appendPathComponent(names.first { $0.caseInsensitiveCompare(part) == .orderedSame } ?? part)
         }
@@ -159,8 +215,10 @@ struct PlaySession: Codable, Hashable {
     /// Ended with notwindows' Stop button.
     var wasStopped = false
 
-    var isQuickCrash: Bool { !wasStopped && duration < Self.quickCrashLimit && (exitCode ?? 0) != 0 }
+    var isQuickCrash: Bool { endedInError && duration < Self.quickCrashLimit }
     var isLong: Bool { duration >= Self.knownGoodAfter }
+    /// Stopping a game makes it exit with an error, which says nothing about the setup.
+    var endedInError: Bool { !wasStopped && (exitCode ?? 0) != 0 }
 }
 
 /// The settings a game had in a long session, to tell whether it still runs that way and to go back to them.
@@ -172,13 +230,21 @@ struct KnownGoodSetup: Codable, Hashable {
     var executablePath: String
     var arguments: String
 
-    init(game: Game, session: PlaySession) {
-        date = session.start
-        duration = session.duration
+    /// The game's settings as they are now, before it's known whether they work.
+    init(game: Game) {
+        date = Date()
+        duration = 0
         settings = game.settings
         engineName = game.engineName
         executablePath = game.executablePath
         arguments = game.arguments
+    }
+
+    func proven(by session: PlaySession) -> KnownGoodSetup {
+        var copy = self
+        copy.date = session.start
+        copy.duration = session.duration
+        return copy
     }
 
     func matches(_ game: Game) -> Bool {
@@ -209,4 +275,20 @@ extension GameSettings {
         }
         return copy
     }
+}
+
+extension URL {
+    /// Resolves links in the part of the path that exists, for files that are yet to be created.
+    func resolvingExistingLinks() -> URL {
+        var existing = standardizedFileURL
+        var rest: [String] = []
+        while !existing.exists, existing.pathComponents.count > 1 {
+            rest.insert(existing.lastPathComponent, at: 0)
+            existing.deleteLastPathComponent()
+        }
+        return rest.reduce(existing.resolvingSymlinksInPath()) { $0.appendingPathComponent($1) }
+    }
+
+    /// Whether this is in `folder`, or would be once it exists, after following links.
+    func isInside(_ folder: URL) -> Bool { resolvingExistingLinks().path.hasPrefix(folder.resolvingExistingLinks().path + "/") }
 }

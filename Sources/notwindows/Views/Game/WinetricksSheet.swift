@@ -202,7 +202,7 @@ struct WinetricksSheet: View {
                         ForEach(selected, id: \.self) { name in
                             HStack(spacing: 4) {
                                 Text(name).font(.callout.monospaced())
-                                Button { toggle(name) } label: { Image(systemName: "xmark.circle.fill") }
+                                Button { toggle(name) } label: { Image(systemName: "xmark.circle.fill").accessibilityLabel("Remove \(name)") }
                                     .buttonStyle(.plain)
                                     .foregroundStyle(.secondary)
                             }
@@ -276,8 +276,7 @@ struct WinetricksSheet: View {
     /// Tails the job's log while it runs, then refreshes installed status once.
     private func followLog() async {
         while !Task.isCancelled {
-            if let log = job?.log, let text = try? String(contentsOf: log, encoding: .utf8) {
-                let tail = String(text.suffix(20_000))
+            if let log = job?.log, let tail = LogDiagnostics.readTail(log, limit: 20_000) {
                 if tail != logText { logText = tail }
             }
             guard job?.isRunning == true else { break }
@@ -296,8 +295,9 @@ private struct VerbRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Toggle("", isOn: Binding(get: { isSelected }, set: { _ in toggle() }))
+            Toggle(verb.displayTitle, isOn: Binding(get: { isSelected }, set: { _ in toggle() }))
                 .toggleStyle(.checkbox)
+                .labelsHidden()
                 .labelsHidden()
             Image(systemName: verb.category.symbol)
                 .foregroundStyle(.secondary)

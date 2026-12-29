@@ -31,6 +31,9 @@ enum RegistryWriter {
             ]), at: 1)
         }
 
+        // WineDbg's crash dialog can wait forever after a background thread crashes, which keeps a game from closing.
+        sections.append((#"HKEY_CURRENT_USER\Software\Wine\WineDbg"#, [("ShowCrashDialog", "dword:00000000")]))
+
         var lines = ["REGEDIT4", ""]
         for (key, values) in sections {
             lines.append("[\(key)]")

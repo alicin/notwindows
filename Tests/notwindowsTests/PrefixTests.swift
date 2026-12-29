@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import notwindows
 
+extension LibraryTests {
 @Suite(.serialized)
 @MainActor
 struct PrefixTests {
@@ -46,7 +47,7 @@ struct PrefixTests {
         #expect(library.prefixMates(of: launcher).map(\.id) == [client.id])
         #expect(library.prefixChoices.count == 1)
         #expect(library.prefixChoices.first?.gameNames.sorted() == ["Client", "Launcher"])
-        #expect(library.processFragment(for: client) == "/microbot/vanilla/")
+        #expect(library.processTarget(for: client)?.path.hasSuffix("/microbot/vanilla") == true)
 
         try library.handOffPrefix(of: launcher)
         let moved = try #require(library.game(client.id))
@@ -56,7 +57,9 @@ struct PrefixTests {
         #expect(FileManager.default.fileExists(atPath: moved.executablePath))
     }
 }
+}
 
+extension LibraryTests {
 @Suite(.serialized)
 @MainActor
 struct EngineInstallTests {
@@ -84,4 +87,5 @@ struct EngineInstallTests {
         #expect(engine.family == .wineStaging)
         #expect(engine.capabilities == Engine.Capabilities(rendererHooks: false, rosettaX87: false))
     }
+}
 }

@@ -3,7 +3,6 @@ import UniformTypeIdentifiers
 
 struct GameHeaderView: View {
     @Environment(GameLibrary.self) private var library
-    @Environment(EngineManager.self) private var engines
     @Environment(AppNavigation.self) private var navigation
 
     let game: Game
@@ -17,6 +16,9 @@ struct GameHeaderView: View {
     @State private var isDropTargeted = false
     @State private var mosaic: PixelGrid?
     @State private var revealStart: Date?
+    /// Steam is running for a game, with no window to reach it by.
+    @State private var isSteamHidden = false
+    private var canSteamBeHidden: Bool { game.isSteamLauncher && library.state(of: game.id).isRunning && !library.stopRequests.contains(game.id) }
 
     var body: some View {
         let state = library.state(of: game.id)
@@ -25,6 +27,7 @@ struct GameHeaderView: View {
 
         HStack(alignment: .center, spacing: 28) {
             GameIconView(icon: icon, size: 112)
+                .accessibilityHidden(true)
                 .padding(12)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
                 .overlay {
@@ -43,6 +46,8 @@ struct GameHeaderView: View {
                     Button("Choose Icon…") { chooseIcon() }
                     Button("Use Executable's Icon") { library.refreshIconFromExecutable(game.id) }
                         .disabled(game.executableURL == nil)
+                    Divider()
+                    CoverMenu(game: game)
                 }
                 .help("Drop an image here to change the icon")
 
@@ -66,71 +71,80 @@ struct GameHeaderView: View {
 
                 stats(state)
 
-                HStack(spacing: 10) {
-                    PlayControl(game: game, tint: .white, foreground: .black.opacity(0.85))
+                // In narrow windows, Open Steam goes on a line of its own rather than squeezing the other buttons.
+                FlowLayout(spacing: 10) {
+                    HStack(spacing: 10) {
+                        PlayControl(game: game, tint: .white, foreground: .black.opacity(0.85))
 
-                    Menu {
-                        Section("Windows Tools") {
-                            ForEach(WineTool.allCases) { tool in
-                                Button(tool.title, systemImage: tool.symbol) { library.open(tool, for: game.id) }
-                            }
-                        }
-                        Section {
-                            Button("Smart Setup…", systemImage: "sparkles", action: showCompat)
-                            Button("Winetricks…", systemImage: "wand.and.stars", action: showWinetricks)
-                            Button("Run Program in Prefix…", systemImage: "play.rectangle") {
-                                if let url = Panels.chooseFile(message: "Choose a program to run inside \(game.name)'s prefix", types: Panels.windowsExecutableTypes, directory: game.driveC) {
-                                    library.runInPrefix(url, for: game.id)
+                        Menu {
+                            Section("Windows Tools") {
+                                ForEach(WineTool.allCases) { tool in
+                                    Button(tool.title, systemImage: tool.symbol) { library.open(tool, for: game.id) }
                                 }
                             }
-                        }
-                        Section {
-                            Button("Export Settings…", systemImage: "square.and.arrow.up") { SettingsTransfer.export(game, library: library) }
-                            Button("Import Settings…", systemImage: "square.and.arrow.down") {
-                                SettingsTransfer.chooseAndImport(into: game, library: library)
+                            Section {
+                                Button("Smart Setup…", systemImage: "sparkles", action: showCompat)
+                                Button("Winetricks…", systemImage: "wand.and.stars", action: showWinetricks)
+                                Button("Run Program in Prefix…", systemImage: "play.rectangle") {
+                                    if let url = Panels.chooseFile(message: "Choose a program to run inside \(game.name)'s prefix", types: Panels.windowsExecutableTypes, directory: game.driveC) {
+                                        library.runInPrefix(url, for: game.id)
+                                    }
+                                }
                             }
-                            Button("Share with the Community…", systemImage: "person.2") {
-                                SettingsTransfer.shareWithCommunity(game, library: library)
+                            Section {
+                                Button("Export Settings…", systemImage: "square.and.arrow.up") { SettingsTransfer.export(game, library: library) }
+                                Button("Import Settings…", systemImage: "square.and.arrow.down") {
+                                    SettingsTransfer.chooseAndImport(into: game, library: library)
+                                }
+                                Button("Share with the Community…", systemImage: "person.2") {
+                                    SettingsTransfer.shareWithCommunity(game, library: library)
+                                }
+                                .disabled(game.executablePath.isEmpty)
                             }
-                            .disabled(game.executablePath.isEmpty)
+                            Section {
+                                Button("Open C: Drive", systemImage: "folder") { NSWorkspace.shared.open(game.driveC) }
+                                Button("Show Last Log", systemImage: "doc.text.magnifyingglass", action: showLog)
+                                Button("Force Quit All Processes", systemImage: "xmark.octagon") { library.stop(game.id, force: true) }
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .accessibilityLabel("Tools")
+                                .font(.system(size: 15, weight: .bold))
+                                .frame(width: 38, height: 38)
+                                .background(.ultraThinMaterial, in: Circle())
+                                .overlay(Circle().strokeBorder(.white.opacity(0.2)))
                         }
-                        Section {
-                            Button("Open C: Drive", systemImage: "folder") { NSWorkspace.shared.open(game.driveC) }
-                            Button("Show Last Log", systemImage: "doc.text.magnifyingglass", action: showLog)
-                            Button("Force Quit All Processes", systemImage: "xmark.octagon") { library.stop(game.id) }
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 15, weight: .bold))
-                            .frame(width: 38, height: 38)
-                            .background(.ultraThinMaterial, in: Circle())
-                            .overlay(Circle().strokeBorder(.white.opacity(0.2)))
-                    }
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .help("Tools")
+                        .menuStyle(.button)
+                        .buttonStyle(.plain)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .help("Tools")
 
-                    Button {
-                        library.update(game.id) { $0.isFavorite.toggle() }
-                    } label: {
-                        Image(systemName: game.isFavorite ? "star.fill" : "star")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(game.isFavorite ? .yellow : .white)
-                            .contentTransition(.symbolEffect(.replace))
-                            .frame(width: 38, height: 38)
-                            .background(.ultraThinMaterial, in: Circle())
-                            .overlay(Circle().strokeBorder(.white.opacity(0.2)))
+                        Button {
+                            library.update(game.id) { $0.isFavorite.toggle() }
+                        } label: {
+                            Image(systemName: game.isFavorite ? "star.fill" : "star")
+                                .accessibilityLabel(game.isFavorite ? "Remove from Favorites" : "Add to Favorites")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(game.isFavorite ? .yellow : .white)
+                                .contentTransition(.symbolEffect(.replace))
+                                .frame(width: 38, height: 38)
+                                .background(.ultraThinMaterial, in: Circle())
+                                .overlay(Circle().strokeBorder(.white.opacity(0.2)))
+                        }
+                        .buttonStyle(.plain)
+                        .symbolEffect(.bounce, value: game.isFavorite)
+                        .help(game.isFavorite ? "Remove from Favorites" : "Add to Favorites")
                     }
-                    .buttonStyle(.plain)
-                    .symbolEffect(.bounce, value: game.isFavorite)
-                    .help(game.isFavorite ? "Remove from Favorites" : "Add to Favorites")
+                    if isSteamHidden {
+                        PillButton(title: "Open Steam") { library.showSteamWindow(game.id) }
+                            .help("Show the window of Steam, which is running in the background")
+                    }
                 }
                 .padding(.top, 2)
             }
             .environment(\.colorScheme, .dark)
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .formColumn()
         .padding(.top, 34)
@@ -138,6 +152,18 @@ struct GameHeaderView: View {
         .task(id: icon.map(ObjectIdentifier.init)) {
             mosaic = icon?.pixelGrid(side: 22)
             revealStart = Date()
+        }
+        .task(id: canSteamBeHidden ? game.id : nil) {
+            isSteamHidden = false
+            guard canSteamBeHidden else { return }
+            while !Task.isCancelled {
+                // Nobody looks at this while they play, so that's no time to go through the Mac's processes.
+                if NSApp.isActive {
+                    let isHidden = await library.isSteamHidden(game.id)
+                    if !Task.isCancelled { isSteamHidden = isHidden }
+                }
+                try? await Task.sleep(for: .seconds(1.5))
+            }
         }
         .background {
             ZStack {
@@ -234,7 +260,7 @@ struct GameHeaderView: View {
     // MARK: Stats
 
     private func stats(_ state: RunState) -> some View {
-        let engine = engines.engine(named: library.launcher(of: game)?.engineName ?? game.engineName)
+        let engine = library.engine(of: game)
         let neverPlayed = game.totalPlaytime == 0 && !state.isRunning
         let items: [(label: String, value: String)] = [
             ("PLAYED", neverPlayed ? "—" : state.isRunning && game.totalPlaytime == 0 ? "First run" : Format.playtime(game.totalPlaytime)),
@@ -271,14 +297,7 @@ struct GameHeaderView: View {
 
     /// The renderer this game's own graphics API ends up on.
     private func renderer(_ engine: Engine?) -> String {
-        let settings = engine.map { WineEnvironment.renderers(for: game.settings, engine: $0) } ?? game.settings
-        switch report?.graphicsAPI {
-        case .d3d9, .d3d8: return settings.direct3D9Backend == .d9vk ? "D9VK" : "WineD3D"
-        case .directDraw: return settings.cncDDraw ? "cnc-ddraw" : "WineD3D"
-        case .openGL: return "OpenGL"
-        case .vulkan: return settings.vulkanDriver.shortTitle
-        default: return settings.direct3DBackend.shortTitle
-        }
+        (engine.map { WineEnvironment.renderers(for: game.settings, engine: $0) } ?? game.settings).renderer(for: report?.graphicsAPI)
     }
 
     private func chooseIcon() {

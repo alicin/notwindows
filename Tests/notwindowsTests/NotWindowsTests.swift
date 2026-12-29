@@ -134,9 +134,37 @@ struct MiscTests {
         #expect(EngineManager.upstreamEngineName(forAsset: "wine-devel-11.21-macos-x64.pkg") == nil)
     }
 
+    @Test func offersWhatWasInstalledButNotWinesOwnPrograms() throws {
+        let driveC = try temporaryFolder()
+        for path in ["Program Files/OpenTTD/openttd.exe", "Program Files/Internet Explorer/iexplore.exe",
+                     "Program Files (x86)/Windows Media Player/wmplayer.exe", "Program Files/Windows NT/Accessories/wordpad.exe", "windows/notepad.exe"] {
+            try makeFile(path, in: driveC)
+        }
+        #expect(ExecutableScanner.scan(driveC).map(\.url.lastPathComponent) == ["openttd.exe"])
+    }
+
     @Test func suggestsNamesFromFolders() {
-        #expect(GameLibrary.suggestedName(for: URL(fileURLWithPath: "/x/Hollow Knight/hollow_knight.exe")) == "hollow knight")
+        #expect(GameLibrary.suggestedName(for: URL(fileURLWithPath: "/x/Hollow Knight/hollow_knight.exe")) == "Hollow Knight")
         #expect(GameLibrary.suggestedName(for: URL(fileURLWithPath: "/x/Witcher 3/bin/x64/game.exe")) == "Witcher 3")
+        func name(_ path: String) -> String { GameLibrary.suggestedName(for: URL(fileURLWithPath: path)) }
+        let home = NSHomeDirectory()
+        #expect(name(home + "/Games/StarTrek.exe") == "StarTrek")
+        #expect(name(home + "/Downloads/Binding.exe") == "Binding")
+        #expect(name("/x/Hades/GameLauncher64.exe") == "Hades")
+        #expect(name("/x/OpenTTD/openttd.exe") == "OpenTTD")
+        #expect(name("/x/Hollow Knight/bin/HollowKnight.exe") == "Hollow Knight")
+        #expect(name("/x/HADES/Hades.exe") == "Hades")
+        #expect(name("/x/ELDEN RING/Game/start_protected_game.exe") == "ELDEN RING")
+        #expect(name("/x/Foo/Foo-Win64-Shipping.exe") == "Foo")
+        #expect(name(home + "/Downloads/setup_hollow_knight.exe") == "hollow knight")
+        // Nothing around it names the game, so its own name has to do.
+        #expect(name(home + "/Downloads/setup.exe") == "setup")
+        #expect(name(home + "/game.exe") == "game")
+    }
+
+    @Test func recognisesInstallersThatSucceeded() {
+        #expect([0, 194, 105].allSatisfy(GameLibrary.installerSucceeded))
+        #expect(![1, 2, 5].contains(where: GameLibrary.installerSucceeded))
     }
 
     @Test func settingsDecodeWithMissingKeys() throws {

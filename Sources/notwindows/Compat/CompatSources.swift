@@ -4,7 +4,8 @@ enum TitleMatcher {
     private static let noise: Set<String> = ["the", "a", "an", "of", "edition", "goty", "game", "year", "definitive", "remastered", "enhanced", "complete", "deluxe", "hd"]
 
     static func tokens(_ title: String) -> [String] {
-        let folded = title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .init(identifier: "en_US"))
+        // Case still matters here: it's what separates the words of "StardewValley".
+        let folded = title.folding(options: .diacriticInsensitive, locale: .init(identifier: "en_US"))
         let spaced = folded
             .replacingOccurrences(of: #"([a-z])([A-Z])"#, with: "$1 $2", options: .regularExpression)
             .replacingOccurrences(of: #"[^A-Za-z0-9]+"#, with: " ", options: .regularExpression)
@@ -18,7 +19,20 @@ enum TitleMatcher {
         guard !ta.isEmpty, !tb.isEmpty else { return 0 }
         if ta == tb { return 1 }
         let joinedA = ta.joined(), joinedB = tb.joined()
-        if joinedA == joinedB { return 0.98 }
+        if joinedA == joinedB || tokens(a).joined() == tokens(b).joined() { return 0.98 }
+        let similarity = similarity(ta, tb)
+        // "Diablo" and "Diablo IV" are different games, however alike the rest is.
+        return numbers(in: ta) == numbers(in: tb) ? similarity : min(similarity, 0.6)
+    }
+
+    /// The numbers that tell a series' games apart. Leaves out 1, which first games rarely carry, and years, which
+    /// titles have on one store and not on another.
+    private static func numbers(in tokens: [String]) -> Set<Int> {
+        Set(tokens.flatMap { $0.split { !$0.isNumber }.compactMap { Int($0) } }.filter { $0 != 1 && !(1980...2099).contains($0) })
+    }
+
+    private static func similarity(_ ta: [String], _ tb: [String]) -> Double {
+        let joinedA = ta.joined(), joinedB = tb.joined()
         let setA = Set(ta), setB = Set(tb)
         let jaccard = Double(setA.intersection(setB).count) / Double(setA.union(setB).count)
         if setA.isSubset(of: setB) || setB.isSubset(of: setA) { return max(jaccard, 0.75) }
@@ -181,6 +195,20 @@ actor CompatSources {
         }
     }
 
+    /// Steam's portrait cover for an app. Older games don't have one, and newer ones keep theirs in a folder only the
+    /// store knows the name of.
+    func cover(steamAppID: Int) async -> Data? {
+        let age: TimeInterval = 30 * 86_400
+        do {
+            if let cover = try await fetch(CoverArt.storeURL(appID: steamAppID), cacheName: "cover-\(steamAppID).jpg", maxAge: age, isUsable: CoverArt.isImage) { return cover }
+            var components = URLComponents(string: "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/")!
+            components.queryItems = [.init(name: "input_json", value: #"{"ids":[{"appid":\#(steamAppID)}],"context":{"language":"english","country_code":"US"},"data_request":{"include_assets":true}}"#)]
+            guard let item = try await fetch(components.url!, cacheName: "store-\(steamAppID).json", maxAge: age),
+                  let url = CoverArt.listedURL(inStoreItem: item) else { return nil }
+            return try await fetch(url, cacheName: "cover-\(steamAppID)-listed.jpg", maxAge: age, isUsable: CoverArt.isImage)
+        } catch { return nil }
+    }
+
     // MARK: Fixes
 
     /// Looks up a protonfix by Steam app ID or umu ID and returns (file name, source).
@@ -297,7 +325,7 @@ actor CompatSources {
             guard let url = CommunitySetups.rawURL(path),
                   let file = try await fetch(url, cacheName: "community-\(sha).notwindows", maxAge: 10 * 365 * 86_400),
                   let shared = try? SharedSettings.decode(file) else { continue }
-            setups.append(CommunitySetups.Setup(path: path, shared: shared))
+            setups.append(CommunitySetups.Setup(path: path, shared: shared.sanitized().settings))
         }
         return setups
     }

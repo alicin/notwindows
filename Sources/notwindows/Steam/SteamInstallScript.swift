@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// What Steam does the first time it starts a game: write the registry keys from the game's installscript.vdf (e.g.
@@ -79,6 +80,18 @@ struct SteamInstallScript {
             }
             return commands.isEmpty ? nil : Process(name: name, hasRunKey: registryKey(hasRunKey), commands: commands)
         }
+    }
+
+    /// Identifies what the script does in this prefix, which changes with the script, the game's folder or when the
+    /// prefix is made anew. Nil when that can't be told, so the script should run.
+    func fingerprint(prefix: URL) -> String? {
+        let driveC = prefix.appendingPathComponent("drive_c")
+        guard let made = (try? FileManager.default.attributesOfItem(atPath: driveC.path))?[.creationDate] as? Date else { return nil }
+        let steps = processes.map { process in
+            ([process.name, process.hasRunKey] + process.commands.flatMap { [$0.executable, $0.arguments] }).joined(separator: "\n")
+        }
+        let text = ([String(made.timeIntervalSince1970), registryDocument] + steps).joined(separator: "\n\n")
+        return SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     /// Marks a process entry as done, so neither Steam nor notwindows runs it again.

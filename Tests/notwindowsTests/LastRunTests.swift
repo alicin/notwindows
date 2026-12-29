@@ -56,6 +56,8 @@ struct LogDiagnosticsTests {
         #expect(text.hasPrefix(start))
         #expect(text.hasSuffix(end))
         #expect(text.count < 1100)
+        let damaged = try makeFile("damaged.log", in: folder, contents: Data("before ".utf8) + Data([0xff]) + Data(" after".utf8))
+        #expect(LogDiagnostics.readLog(damaged)?.hasSuffix(" after") == true)
     }
 }
 
@@ -73,7 +75,7 @@ struct SessionTests {
         var game = Game(name: "Game", executablePath: "/tmp/game.exe")
         game.settings.dllOverrides = [DLLOverride(name: "xaudio2_7", mode: .nativeThenBuiltin)]
         game.settings.iniEdits = [IniEdit(setting: IniSetting(file: "%INSTALLDIR%\\a.ini", section: "S", key: "k", value: "1"), isPending: true)]
-        let good = KnownGoodSetup(game: game, session: PlaySession(start: Date(), duration: 900))
+        let good = KnownGoodSetup(game: game)
 
         CompatAction.dllOverride(name: "xaudio2_7", mode: .nativeThenBuiltin).apply(to: &game)
         game.settings.iniEdits[0].isPending = false
@@ -88,6 +90,7 @@ struct SessionTests {
     }
 }
 
+extension LibraryTests {
 @Suite(.serialized)
 @MainActor
 struct LastRunLibraryTests {
@@ -116,5 +119,29 @@ struct LastRunLibraryTests {
         #expect(library.game(game.id)?.isKnownGood == false)
         library.restoreKnownGood(game.id)
         #expect(library.game(game.id)?.isKnownGood == true)
+    }
+}
+}
+
+struct FileReadingTests {
+    @Test func readsOnlyTheEndOfALog() throws {
+        let log = try makeFile("a.log", in: temporaryFolder(), contents: Data("first line\nsecond line\nthird\n".utf8))
+        #expect(LogDiagnostics.readTail(log, limit: 1000) == "first line\nsecond line\nthird\n")
+        // The cut-off line is left out.
+        #expect(LogDiagnostics.readTail(log, limit: 12) == "third\n")
+        #expect(LogDiagnostics.readTail(log.appendingPathExtension("none"), limit: 12) == nil)
+    }
+
+    @Test func rereadsAFileOnlyWhenItChanges() throws {
+        let folder = try temporaryFolder()
+        let file = try makeFile("a.txt", in: folder, contents: Data("one".utf8))
+        let cache = FileCache<String>()
+        var reads = 0
+        func value() -> String { cache.value(of: file) { reads += 1; return (try? String(contentsOf: $0, encoding: .utf8)) ?? "" } }
+        #expect(value() == "one" && value() == "one" && reads == 1)
+        try makeFile("a.txt", in: folder, contents: Data("three".utf8))
+        #expect(value() == "three" && reads == 2)
+        try FileManager.default.removeItem(at: file)
+        #expect(value() == "" && value() == "" && reads == 3)
     }
 }

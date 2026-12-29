@@ -10,6 +10,7 @@ enum DebugSnapshots {
     static var openSettings: (() -> Void)?
     static var winetricksHandler: ((String) -> Void)?
     static var sheetHandler: ((String) -> Void)?
+    static var logHandler: (() -> Void)?
 
     static func install(library: GameLibrary, navigation: AppNavigation) {
         DistributedNotificationCenter.default().addObserver(forName: .init("com.bunniesinc.notwindows.debug"), object: nil, queue: .main) { note in
@@ -23,7 +24,7 @@ enum DebugSnapshots {
         let argument = parts.count > 1 ? parts[1] : ""
         switch parts.first {
         case "snapshot":
-            let window = NSApp.orderedWindows.first { $0.isVisible && $0.contentView != nil && $0.frame.width > 300 }
+            let window = NSApp.modalWindow ?? NSApp.orderedWindows.first { $0.isVisible && $0.contentView != nil && $0.frame.width > 300 }
             guard let view = window?.contentView?.superview ?? window?.contentView,
                   let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
             view.cacheDisplay(in: view.bounds, to: rep)
@@ -57,6 +58,7 @@ enum DebugSnapshots {
         case "responder":
             let responder = NSApp.keyWindow?.firstResponder
             print("first responder:", responder.map { String(describing: type(of: $0)) } ?? "none")
+            fflush(stdout)
         case "select":
             switch argument {
             case "all": navigation.selection = .allGames
@@ -95,10 +97,73 @@ enum DebugSnapshots {
             library.syncAllSteamLibraries()
         case "settings":
             openSettings?()
+        case "close":
+            NSApp.windows.first { $0.isVisible && $0.frame.width > 300 }?.performClose(nil)
+        case "quit":
+            // From a run loop block, so the main queue stays free to deliver `answer` while the question is open.
+            RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
+        case "answer":
+            // answer:<n> presses the nth button of an open alert, counting from 0.
+            NSApp.stopModal(withCode: .init(1000 + (Int(argument) ?? 0)))
         case "add":
             navigation.addGameMode = argument == "installer" ? .installer : .existing
         case "dismiss":
             navigation.addGameMode = nil
+        case "key":
+            // key:<key code>|<characters> presses a key in the main window.
+            let pieces = argument.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            guard let code = pieces.first.flatMap(UInt16.init), let window = NSApp.windows.first(where: { $0.isVisible && $0.frame.width > 300 }) else { return }
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                             context: nil, characters: pieces.count > 1 ? pieces[1] : "", charactersIgnoringModifiers: pieces.count > 1 ? pieces[1] : "", isARepeat: false, keyCode: code)
+                if let event { window.sendEvent(event) }
+            }
+        case "scope":
+            if let scope = LibraryScope(rawValue: argument) { navigation.scope = scope }
+        case "import":
+            SettingsTransfer.open(URL(fileURLWithPath: argument), library: library, navigation: navigation)
+        case "shortcut":
+            // shortcut:<game name>|<folder> makes the game's shortcut app there.
+            let pieces = argument.split(separator: "|").map(String.init)
+            if pieces.count == 2, let game = library.games.first(where: { $0.name == pieces[0] }) {
+                let result = Result { try LaunchShortcuts.create(for: game, in: URL(fileURLWithPath: pieces[1]), icon: library.icons[game.id]) }
+                print("shortcut:", result)
+                fflush(stdout)
+            }
+        case "confirm":
+            // confirm:<remove|uninstall>|<game name> asks as the menu does, without holding up the main queue.
+            let pieces = argument.split(separator: "|").map(String.init)
+            if pieces.count == 2, let game = library.games.first(where: { $0.name == pieces[1] }) {
+                RunLoop.main.perform {
+                    MainActor.assumeIsolated {
+                        if pieces[0] == "remove" { RemoveGameConfirmation.present(game: game, library: library) {} } else { UninstallConfirmation.present(game: game, library: library) {} }
+                    }
+                }
+            }
+        case "measure":
+            if let game = library.games.first(where: { $0.name == argument }) { library.setMeasured(!game.isMeasured, for: game.id) }
+        case "backup":
+            if let game = library.games.first(where: { $0.name == argument }) { library.backUpSaves(game.id) }
+        case "open":
+            if let url = URL(string: argument) { navigation.open([url], into: library) }
+        case "scroll":
+            // scroll:<0…1> scrolls the main window's tallest list.
+            func views(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(views) }
+            if let content = NSApp.windows.first(where: { $0.isVisible && $0.frame.width > 300 })?.contentView,
+               let list = views(content).filter({ $0.frame.width > 500 }).max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }), let document = list.documentView {
+                document.scroll(NSPoint(x: 0, y: (document.frame.height - list.contentSize.height) * (Double(argument) ?? 0)))
+            }
+        case "log":
+            logHandler?()
+        case "apply":
+            // Accepts the import being reviewed.
+            if let pending = library.pendingImport {
+                library.pendingImport = nil
+                SettingsTransfer.apply(pending.shared, to: pending.gameID, installing: [], library: library)
+            }
+        case "update":
+            // update:<version> pretends that version of notwindows was just published.
+            library.appRelease = AppRelease(tag_name: argument, html_url: URL(string: "https://example.com")!)
         case "appearance":
             NSApp.appearance = argument == "dark" ? NSAppearance(named: .darkAqua) : argument == "light" ? NSAppearance(named: .aqua) : nil
         case "resize":

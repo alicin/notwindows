@@ -11,7 +11,7 @@ struct SettingsView: View {
             LinksSettingsView()
                 .tabItem { Label("Links", systemImage: "link") }
             GeneralSettingsView()
-                .tabItem { Label("Library", systemImage: "books.vertical") }
+                .tabItem { Label("General", systemImage: "gearshape") }
         }
         .frame(width: 720, height: 640)
     }
@@ -19,9 +19,17 @@ struct SettingsView: View {
 
 private struct GeneralSettingsView: View {
     @Environment(GameLibrary.self) private var library
+    @AppStorage(Appearance.key) private var appearance = Appearance.system
 
     var body: some View {
         Form {
+            Section {
+                Picker("Appearance", selection: $appearance) {
+                    ForEach(Appearance.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: appearance) { appearance.apply() }
+            }
             Section {
                 Toggle(isOn: Binding(get: { library.autoApplyCompat }, set: { library.autoApplyCompat = $0 })) {
                     Text("Apply Smart Setup to new games")
@@ -32,6 +40,10 @@ private struct GeneralSettingsView: View {
                 Text("Smart Setup")
             }
             Section("Library") {
+                Toggle(isOn: Binding(get: { library.downloadsCovers }, set: { library.downloadsCovers = $0 })) {
+                    Text("Download cover art")
+                    Text("Gets covers Steam hasn't already downloaded from its store, looking games from elsewhere up by name.")
+                }
                 LabeledContent("Games") { Text("\(library.games.count)") }
                 LabeledContent("Location") {
                     HStack {
@@ -104,7 +116,7 @@ private struct EnginesSettingsView: View {
                     Text("Available").font(.title3.bold())
                     Spacer()
                     if engines.isRefreshingCatalog { ProgressView().controlSize(.small) }
-                    Button { Task { await engines.refreshCatalog() } } label: { Image(systemName: "arrow.clockwise") }
+                    Button { Task { await engines.refreshCatalog() } } label: { Label("Refresh", systemImage: "arrow.clockwise").labelStyle(.iconOnly) }
                         .buttonStyle(.borderless)
                         .help("Refresh")
                 }
@@ -143,11 +155,10 @@ private struct InstalledEngineRow: View {
     @State private var size: Int64?
 
     var body: some View {
-        let users = library.games.filter { $0.engineName == engine.name }.count
+        let users = library.games(using: engine).count
         let isDefault = engines.defaultEngineName == engine.name
         let capabilities = engine.capabilities
-        let update = engines.catalog.first { $0.family == engine.family && !engines.isInstalled($0.name) }
-            .flatMap { $0.name.localizedStandardCompare(engine.name) == .orderedDescending ? $0 : nil }
+        let update = engines.update(for: engine)
 
         HStack(alignment: .center, spacing: 12) {
             SymbolTile(symbol: engine.family.symbol, tint: engine.family.tint, size: 32)
@@ -174,11 +185,9 @@ private struct InstalledEngineRow: View {
             Spacer(minLength: 8)
             if let update {
                 if let progress = engines.progress[update.name] {
-                    ProgressView(value: progress).frame(width: 80)
+                    DownloadProgress(value: progress, width: 80) { engines.cancelInstall(update.name) }
                 } else {
-                    Button("Update") {
-                        Task { do { try await engines.install(update) } catch { library.report("Download failed", error) } }
-                    }
+                    Button("Update") { Task { await library.install(update, replacing: engine) } }
                     .help("Download \(update.displayName)")
                 }
             }
@@ -187,17 +196,19 @@ private struct InstalledEngineRow: View {
                     .disabled(isDefault)
                 Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([engine.directory]) }
                 Divider()
-                Button("Remove", systemImage: "trash", role: .destructive) {
-                    do { try engines.remove(engine) } catch { library.report("Couldn't remove engine", error) }
+                Button("Move to Trash…", systemImage: "trash", role: .destructive) {
+                    guard Confirmation.ask("Move \(engine.displayName) to the Trash?", "No game in your library uses it. You can download it again from this page.",
+                                           button: "Move to Trash") != nil else { return }
+                    Task { do { try await engines.remove(engine) } catch { library.report("Couldn't remove engine", error) } }
                 }
                 .disabled(users > 0)
             } label: {
-                Image(systemName: "ellipsis.circle")
+                Label("Options for \(engine.displayName)", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help(users > 0 ? "In use by \(users) game\(users == 1 ? "" : "s"), so it can't be removed" : "More")
+            .help(users > 0 ? "\(users) game\(users == 1 ? " uses" : "s use") it, so it can't be removed. Switch \(users == 1 ? "it" : "them") to another engine\(isDefault ? " or change the default" : "") first." : "More")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
@@ -260,11 +271,11 @@ private struct CatalogRow: View {
         SettingRow(title: item.displayName, detail: "\(item.name) · \(Format.bytes(item.size))",
                    badge: item.isRecommended ? "Recommended" : nil, badgeTint: .green) {
             if let progress = engines.progress[item.name] {
-                ProgressView(value: progress).frame(width: 110)
+                DownloadProgress(value: progress) { engines.cancelInstall(item.name) }
             } else if engines.isInstalled(item.name) {
                 Label("Installed", systemImage: "checkmark").foregroundStyle(.secondary).labelStyle(.titleAndIcon)
             } else {
-                Button("Download") {
+                Button(engines.failures[item.name] == nil ? "Download" : "Try Again") {
                     Task { do { try await engines.install(item) } catch { library.report("Download failed", error) } }
                 }
             }
@@ -302,14 +313,17 @@ private struct RuntimeSettingsView: View {
                     Text(runtime.latestName ?? "—")
                 }
                 if let progress = runtime.progress {
-                    ProgressView(value: progress) { Text(runtime.status ?? "") }
+                    HStack(alignment: .bottom) {
+                        ProgressView(value: progress) { Text(runtime.status ?? "") }
+                        Button("Cancel") { runtime.cancelInstall() }
+                    }
                 } else {
                     HStack {
                         Button("Check for Updates") { Task { await runtime.checkForUpdate() } }
                         Spacer()
                         if runtime.current == nil || runtime.isUpdateAvailable {
                             Button(runtime.current == nil ? "Install" : "Update to \(runtime.latestName ?? "")") {
-                                Task { do { try await runtime.installLatest() } catch { library.report("Runtime install failed", error) } }
+                                Task { await library.updateRuntime() }
                             }
                             .buttonStyle(.borderedProminent)
                         }
@@ -345,7 +359,7 @@ private struct RuntimeSettingsView: View {
 
             if !runtime.isRosettaInstalled {
                 Section("Rosetta 2") {
-                    Text("Not installed. Run `softwareupdate --install-rosetta --agree-to-license` in Terminal.")
+                    LabeledContent("Not installed") { InstallRosettaButton() }
                 }
             }
         }
@@ -371,7 +385,7 @@ private struct LinksSettingsView: View {
                 HStack {
                     Text("Link types from your games")
                     Spacer()
-                    Button { library.refreshLinkHandlers() } label: { Image(systemName: "arrow.clockwise") }
+                    Button { library.refreshLinkHandlers() } label: { Label("Rescan", systemImage: "arrow.clockwise").labelStyle(.iconOnly) }
                         .buttonStyle(.borderless)
                         .help("Rescan")
                 }

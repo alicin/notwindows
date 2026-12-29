@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import notwindows
 
+extension LibraryTests {
 @Suite(.serialized)
 @MainActor
 struct SharedSettingsTests {
@@ -34,6 +35,17 @@ struct SharedSettingsTests {
         #expect(try SharedSettings.decode(data) == shared)
     }
 
+    @Test func leavesOutTheHomeFolder() {
+        var game = sampleGame()
+        game.settings.environment = [("DXVK_HUD", "fps"), ("A", "/Users/sam/mods"), ("B", #"Z:\users\SAM"#), ("C", "/Users/samantha/x")]
+            .map { EnvironmentVariable(key: $0.0, value: $0.1) }
+        let (shared, removed) = SharedSettings(game: game, winetricks: []).withoutPrivatePaths(home: "/Users/sam")
+        #expect(shared.settings.environment.map(\.key) == ["DXVK_HUD", "C"])
+        #expect(shared.arguments == "-windowed" && removed.count == 2)
+        game.arguments = "-config /Users/sam/a.cfg"
+        #expect(SharedSettings(game: game, winetricks: []).withoutPrivatePaths(home: "/Users/sam").settings.arguments.isEmpty)
+    }
+
     @Test func rejectsFilesFromNewerVersions() throws {
         var shared = SharedSettings(game: sampleGame(), winetricks: [])
         shared.format = SharedSettings.currentFormat + 1
@@ -61,7 +73,8 @@ struct SharedSettingsTests {
         try "vcrun2022\n".write(to: target.prefixURL.appendingPathComponent("winetricks.log"), atomically: true, encoding: .utf8)
 
         let shared = SharedSettings(game: sampleGame(), winetricks: ["vcrun2022", "d3dcompiler_47"])
-        let result = library.importSettings(shared, into: target.id)
+        let review = library.review(shared, for: target.id)
+        library.importSettings(shared, into: target.id)
 
         let imported = try #require(library.game(target.id))
         #expect(imported.settings == shared.settings)
@@ -69,7 +82,8 @@ struct SharedSettingsTests {
         #expect(imported.executablePath == "/Volumes/Games/eldenring.exe")
         #expect(imported.isFavorite == false)
         #expect(imported.engineName == nil)
-        #expect(result.missingEngine == "Sikarugir 11.0 (rev 1)")
-        #expect(result.missingWinetricks == ["d3dcompiler_47"])
+        #expect(review.missingEngine == "Sikarugir 11.0 (rev 1)")
+        #expect(review.winetricks == ["d3dcompiler_47"])
     }
+}
 }

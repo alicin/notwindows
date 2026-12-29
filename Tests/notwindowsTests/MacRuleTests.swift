@@ -94,6 +94,7 @@ struct MacRuleDatabaseTests {
 }
 
 /// Smart Setup on a copy of a Steam New Vegas install, applied the way auto-apply does it.
+extension LibraryTests {
 @Suite(.serialized)
 @MainActor
 struct NewVegasSetupTests {
@@ -162,4 +163,5 @@ struct NewVegasSetupTests {
         let after = library.compatState(game.id)
         #expect(report.suggestions.filter { $0.recommended && !$0.action.isSatisfied(by: configured, state: after) }.isEmpty)
     }
+}
 }

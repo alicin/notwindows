@@ -248,6 +248,7 @@ enum CompatAction: Hashable {
             game.settings.dllOverrides.removeAll { $0.name.caseInsensitiveCompare(name) == .orderedSame }
             game.settings.dllOverrides.append(DLLOverride(name: name, mode: mode))
         case .environment(let key, let value):
+            guard ImportSafety.allowsVariable(key) else { return }
             game.settings.environment.removeAll { $0.key == key }
             game.settings.environment.append(EnvironmentVariable(key: key, value: value))
         case .argument(let arg):
@@ -274,6 +275,7 @@ enum CompatAction: Hashable {
         case .engine(let choice):
             if let name = state.engine(for: choice) { game.engineName = name }
         case .iniSetting(let ini):
+            guard ImportSafety.allows(ini) else { return }
             // The file itself is written by GameLibrary, which also retries edits whose file doesn't exist yet.
             game.settings.iniEdits.removeAll { $0.setting.targets(ini) }
             game.settings.iniEdits.append(IniEdit(setting: ini))

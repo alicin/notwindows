@@ -194,6 +194,8 @@ struct GameSettings: Codable, Hashable {
     var dxvkHUD: DXVKHUD = .off
     var metalHUD = false
     var moltenVKFastMath = false
+    /// The most frames per second to show, which every renderer but WineD3D keeps to. 0 is no limit.
+    var frameLimit = 0
     var retinaMode = false
     var fontSmoothing = false
 
@@ -220,9 +222,10 @@ struct GameSettings: Codable, Hashable {
 
     init() {}
 
-    /// Values written into the prefix registry; launching compares this against what was last applied.
+    /// Values written into the prefix registry; launching compares this against what was last applied. Raise the number
+    /// in front when RegistryWriter writes something new, so existing prefixes get it too.
     var registryFingerprint: String {
-        [retinaMode, fontSmoothing, commandAsControl, optionAsAlt].map { $0 ? "1" : "0" }.joined()
+        "2:" + [retinaMode, fontSmoothing, commandAsControl, optionAsAlt].map { $0 ? "1" : "0" }.joined()
             + windowsVersion.rawValue
     }
 
@@ -238,6 +241,7 @@ struct GameSettings: Codable, Hashable {
         dxvkHUD = (try? c.decodeIfPresent(DXVKHUD.self, forKey: .dxvkHUD)) ?? d.dxvkHUD
         metalHUD = (try? c.decodeIfPresent(Bool.self, forKey: .metalHUD)) ?? d.metalHUD
         moltenVKFastMath = (try? c.decodeIfPresent(Bool.self, forKey: .moltenVKFastMath)) ?? d.moltenVKFastMath
+        frameLimit = (try? c.decodeIfPresent(Int.self, forKey: .frameLimit)) ?? d.frameLimit
         retinaMode = (try? c.decodeIfPresent(Bool.self, forKey: .retinaMode)) ?? d.retinaMode
         fontSmoothing = (try? c.decodeIfPresent(Bool.self, forKey: .fontSmoothing)) ?? d.fontSmoothing
         msync = (try? c.decodeIfPresent(Bool.self, forKey: .msync)) ?? d.msync

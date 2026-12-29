@@ -19,7 +19,7 @@ struct GameSettingsPage: View {
 
     private var game: Game { library.game(gameID) ?? Game(name: "") }
     private var launcher: Game? { library.launcher(of: game) }
-    private var engine: Engine? { engines.engine(named: launcher?.engineName ?? game.engineName) }
+    private var engine: Engine? { library.engine(of: game) }
     private var isWin32Engine: Bool { engine?.isWin32Only == true }
     private var lacksRendererHooks: Bool { engine?.capabilities.rendererHooks == false }
     private var lacksRosettaX87: Bool { engine?.capabilities.rosettaX87 == false }
@@ -29,6 +29,10 @@ struct GameSettingsPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
+            if library.state(of: gameID).isRunning {
+                NoticeRow("\(game.name) is running. Changes take effect the next time you play.", symbol: "clock.arrow.circlepath", tint: .blue)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
             switch tab {
             case .general: general
             case .graphics: graphics
@@ -48,6 +52,7 @@ struct GameSettingsPage: View {
             ExecutablePickerCard(gameID: gameID)
         }
 
+        SettingsUndoRow(gameID: gameID)
         SmartSetupBanner(gameID: gameID)
         KnownGoodRow(gameID: gameID)
 
@@ -76,7 +81,16 @@ struct GameSettingsPage: View {
             RowDivider()
             textRow("Arguments", text: library.binding(gameID, \.arguments, default: ""), prompt: "e.g. -dx11 -windowed")
             RowDivider()
-            textRow("Working folder", text: library.binding(gameID, \.workingDirectory, default: nil).withDefault(""), prompt: "Executable's folder")
+            SettingRow(title: "Working folder") {
+                HStack(spacing: 10) {
+                    textField("Working folder", text: library.binding(gameID, \.workingDirectory, default: nil).withDefault(""), prompt: "Executable's folder")
+                    Button("Choose…") {
+                        if let url = Panels.chooseFolder(message: "Choose the folder \(game.name) should start in", directory: game.resolvedWorkingDirectory ?? game.driveC) {
+                            library.update(gameID) { $0.workingDirectory = url.path }
+                        }
+                    }
+                }
+            }
         }
 
         SettingsCard(title: "Wine", symbol: "wineglass.fill", tint: .purple, subtitle: engine?.displayName ?? "No engine installed",
@@ -124,6 +138,7 @@ struct GameSettingsPage: View {
             }
         }
 
+        SaveBackupsCard(gameID: gameID)
         PrefixCard(gameID: gameID, showWinetricks: actions.showWinetricks)
     }
 
@@ -212,6 +227,8 @@ struct GameSettingsPage: View {
             ToggleRow(title: "Font smoothing", isOn: setting(\.fontSmoothing))
         }
 
+        FrameLimitCard(limit: setting(\.frameLimit), display: isLimitedByDisplay ? .main : nil, locked: frameLimitLock)
+
         ShaderCacheCard(gameID: gameID, isCaching: effective.direct3DBackend == .dxmt || usesVulkan)
 
         let vulkanLock: String? = usesVulkan ? nil
@@ -259,6 +276,28 @@ struct GameSettingsPage: View {
         }
     }
 
+    /// Why the renderer the game uses can't limit frames. Without knowing which it uses, either will do.
+    private var frameLimitLock: String? {
+        if lacksRendererHooks { return "\(engine?.displayName ?? "This engine") always draws through WineD3D, which can't limit frames." }
+        let isModernLimited = effective.direct3DBackend != .wined3d
+        let isOlderLimited = effective.direct3D9Backend == .d9vk
+        switch report?.graphicsAPI {
+        case .d3d12, .d3d11, .d3d10:
+            return isModernLimited ? nil : "WineD3D can't limit frames. DXMT, DXVK and D3DMetal can."
+        case .d3d9, .d3d8:
+            return isOlderLimited ? nil : "WineD3D can't limit frames. D9VK can."
+        case .directDraw, .vulkan, .openGL:
+            return "Only games that use Direct3D 8 to 12 can be limited."
+        case nil:
+            return isModernLimited || isOlderLimited ? nil : "WineD3D can't limit frames. The other renderers above can."
+        }
+    }
+
+    /// Whether DXMT or D3DMetal, which keep in step with the display, can be what draws the game.
+    private var isLimitedByDisplay: Bool {
+        [.dxmt, .d3dmetal].contains(effective.direct3DBackend) && report?.graphicsAPI != .d3d9 && report?.graphicsAPI != .d3d8
+    }
+
     private var usesVulkan: Bool { effective.direct3DBackend == .dxvk || effective.direct3D9Backend == .d9vk }
 
     private func stages(for backend: Direct3DBackend) -> [String] {
@@ -295,6 +334,11 @@ struct GameSettingsPage: View {
     @ViewBuilder
     private var performance: some View {
         let sync = launcher?.settings ?? game.settings
+        if !game.isSteamLauncher {
+            // Only D3DMetal has Direct3D 12.
+            PerformanceCard(gameID: gameID, hasOtherRenderers: !lacksRendererHooks && report?.graphicsAPI != .d3d12 && report?.graphicsAPI != .openGL)
+        }
+
         SettingsCard(title: "Synchronization", symbol: "arrow.triangle.2.circlepath", tint: .green,
                      subtitle: "How Wine coordinates the game's threads",
                      locked: launcher.map { "Follows \($0.name), since every process in a prefix must use the same mode." }) {
@@ -366,7 +410,7 @@ struct GameSettingsPage: View {
         }
 
         ControllersCard(useMFi: Binding(get: { !game.settings.disableMFiControllers },
-                                        set: { value in library.update(gameID) { $0.settings.disableMFiControllers = !value } }))
+                                        set: { value in library.edit(gameID) { $0.settings.disableMFiControllers = !value } }))
     }
 
     private func keyMapping(from: KeyCap, to: KeyCap, on: Bool) -> some View {
@@ -432,6 +476,8 @@ struct GameSettingsPage: View {
             }
         }
 
+        DefaultSettingsCard(gameID: gameID)
+
         SettingsCard(title: "Danger zone", symbol: "exclamationmark.triangle.fill", tint: .red) {
         } content: {
             if game.externalPrefixPath == nil {
@@ -441,9 +487,28 @@ struct GameSettingsPage: View {
                 }
                 RowDivider()
             }
-            SettingRow(title: "Remove from library", detail: "Moves this game's notwindows settings to the Trash.") {
-                Button("Remove…", role: .destructive) {
-                    RemoveGameConfirmation.present(game: game, library: library) { navigation.selection = .allGames }
+            if !game.isSteamLauncher {
+                SettingRow(title: "Uninstall game", detail: game.isSteamGame ? "Steam deletes the game's files. Its settings and playtime stay." : "Deletes the game's files. notwindows says how before anything happens.") {
+                    Button("Uninstall…", role: .destructive) {
+                        UninstallConfirmation.present(game: game, library: library) { navigation.selection = .allGames }
+                    }
+                    .disabled(library.state(of: game.id).isBusy || game.executablePath.isEmpty)
+                }
+                RowDivider()
+            }
+            if game.isSteamGame {
+                SettingRow(title: "Hide from library", detail: "Keeps the game's settings and playtime. Show it again from Steam's own page.") {
+                    Button("Hide") {
+                        library.setHidden(true, for: game.id)
+                        navigation.selection = .allGames
+                    }
+                    .disabled(library.state(of: game.id).isBusy)
+                }
+            } else {
+                SettingRow(title: "Remove from library", detail: "Moves this game's notwindows settings to the Trash, along with a prefix no other game uses.") {
+                    Button("Remove…", role: .destructive) {
+                        RemoveGameConfirmation.present(game: game, library: library) { navigation.selection = .allGames }
+                    }
                 }
             }
         }
@@ -452,25 +517,23 @@ struct GameSettingsPage: View {
     // MARK: Helpers
 
     private func textRow(_ title: String, text: Binding<String>, prompt: String? = nil) -> some View {
-        SettingRow(title: title) {
-            TextField(title, text: text, prompt: prompt.map { Text($0) })
-                .labelsHidden()
-                .textFieldStyle(.plain)
-                .multilineTextAlignment(.trailing)
-                .frame(maxWidth: 320)
-        }
+        SettingRow(title: title) { textField(title, text: text, prompt: prompt) }
+    }
+
+    private func textField(_ title: String, text: Binding<String>, prompt: String?) -> some View {
+        TextField(title, text: text, prompt: prompt.map { Text($0) })
+            .labelsHidden()
+            .textFieldStyle(.plain)
+            .multilineTextAlignment(.trailing)
+            .frame(maxWidth: 320)
     }
 
     private func confirmReset() {
-        let alert = NSAlert()
-        alert.messageText = "Reset the prefix for “\(game.name)”?"
         let guests = library.prefixMates(of: game).map(\.name)
-        alert.informativeText = "The current prefix, including anything installed into it and its save files, is moved to the Trash and a fresh one is created."
+        let text = "The current prefix, including anything installed into it and its save files, is moved to the Trash and a fresh one is created."
             + (guests.isEmpty ? "" : " \(guests.formatted(.list(type: .and))) also \(guests.count == 1 ? "uses" : "use") it and will lose what's installed there.")
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Reset").hasDestructiveAction = true
-        alert.addButton(withTitle: "Cancel")
-        if alert.runModal() == .alertFirstButtonReturn { library.resetPrefix(gameID) }
+        guard let options = Confirmation.ask("Reset the prefix for “\(game.name)”?", text, button: "Reset", options: [Confirmation.backupOption]) else { return }
+        library.resetPrefix(gameID, backingUp: options[0])
     }
 }
 
@@ -507,6 +570,19 @@ extension ExecutableReport {
         if imports.contains("vulkan-1.dll") { return .vulkan }
         if imports.contains("opengl32.dll") { return .openGL }
         return nil
+    }
+}
+
+extension GameSettings {
+    /// What draws a game that uses `api`.
+    func renderer(for api: GraphicsAPI?) -> String {
+        switch api {
+        case .d3d9, .d3d8: direct3D9Backend == .d9vk ? "D9VK" : "WineD3D"
+        case .directDraw: cncDDraw ? "cnc-ddraw" : "WineD3D"
+        case .openGL: "OpenGL"
+        case .vulkan: vulkanDriver.shortTitle
+        default: direct3DBackend.shortTitle
+        }
     }
 }
 
@@ -562,6 +638,7 @@ extension GameLibrary {
 private struct ExecutablePickerCard: View {
     @Environment(GameLibrary.self) private var library
     let gameID: UUID
+    @State private var icons: [URL: NSImage] = [:]
 
     var body: some View {
         let candidates = library.candidates[gameID]
@@ -582,7 +659,7 @@ private struct ExecutablePickerCard: View {
                         library.chooseExecutable(candidate.url, for: gameID)
                     } label: {
                         HStack(spacing: 10) {
-                            GameIconView(icon: PEIconExtractor.image(fromExecutableAt: candidate.url), size: 28)
+                            GameIconView(icon: icons[candidate.url], size: 28)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(candidate.url.lastPathComponent).foregroundStyle(.primary)
                                 Text(relativePath(candidate.url)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
@@ -601,6 +678,13 @@ private struct ExecutablePickerCard: View {
                 SettingRow(title: "This game doesn't have an executable yet.") {
                     Button("Scan Prefix") { library.scanForExecutables(gameID) }
                 }
+            }
+        }
+        .task(id: candidates?.map(\.url)) {
+            for url in candidates?.map(\.url) ?? [] where icons[url] == nil {
+                let data = await Task.detached(priority: .utility) { PEIconExtractor.icoData(fromExecutableAt: url) }.value
+                if Task.isCancelled { return }
+                icons[url] = data.flatMap { NSImage(data: $0) }
             }
         }
     }
@@ -676,6 +760,27 @@ private struct SmartSetupBanner: View {
                     .fill(LinearGradient(colors: [tint.opacity(0.17), (tint == .purple ? Color.indigo : tint).opacity(0.07)], startPoint: .leading, endPoint: .trailing))
             }
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(tint.opacity(0.28)))
+    }
+}
+
+/// The way back from settings that were imported or reset.
+private struct SettingsUndoRow: View {
+    @Environment(GameLibrary.self) private var library
+    let gameID: UUID
+
+    var body: some View {
+        if let undo = library.settingsUndo[gameID] {
+            NoticeRow(text: undo.title + "." + (undo.touchedFiles ? " Undoing leaves changes already made to the game's own files." : ""),
+                      symbol: "arrow.uturn.backward.circle.fill", tint: .blue) {
+                Button("Undo") { library.undoSettings(gameID) }
+                    .disabled(library.state(of: gameID).isBusy)
+                Button { library.settingsUndo[gameID] = nil } label: { Image(systemName: "xmark").foregroundStyle(.secondary).accessibilityLabel("Dismiss") }
+                    .buttonStyle(.plain)
+                    .help("Keep these settings")
+            }
+            .controlSize(.small)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
     }
 }
 
@@ -780,7 +885,10 @@ private struct SteamLauncherCard: View {
     let gameID: UUID
 
     var body: some View {
-        let games = library.steamGames(of: gameID)
+        let all = library.steamGames(of: gameID)
+        let games = all.filter { $0.libraryStatus == .shown }
+        let hidden = all.filter { $0.libraryStatus == .hidden }
+        let uninstalled = all.count - games.count - hidden.count
         SettingsCard(title: "Steam Library", symbol: "cloud.fill", tint: .blue,
                      subtitle: games.isEmpty ? "No games yet" : "\(games.count) installed game\(games.count == 1 ? "" : "s")",
                      footer: "Games installed through this Steam appear in your library and the sidebar. Playing one starts Steam in the background, then runs the game with its own settings.") {
@@ -812,6 +920,17 @@ private struct SteamLauncherCard: View {
                     }
                     .buttonStyle(.plain)
                 }
+            }
+            ForEach(hidden) { game in
+                RowDivider()
+                SettingRow(title: game.name, detail: "Hidden from the library") {
+                    Button("Show") { library.setHidden(false, for: game.id) }
+                }
+            }
+            if uninstalled > 0 {
+                RowDivider()
+                SettingRow(title: "\(uninstalled) game\(uninstalled == 1 ? "" : "s") not installed",
+                           detail: "Settings and playtime are kept, and come back when Steam lists the game again.")
             }
         }
     }
@@ -990,7 +1109,7 @@ private struct DLLOverridesCard: View {
                     Button {
                         overrides.wrappedValue.removeAll { $0.id == item.id }
                     } label: {
-                        Image(systemName: "minus.circle.fill").foregroundStyle(.secondary)
+                        Image(systemName: "minus.circle.fill").foregroundStyle(.secondary).accessibilityLabel("Remove")
                     }
                     .buttonStyle(.plain)
                 }
@@ -1034,7 +1153,7 @@ private struct EnvironmentCard: View {
                     Button {
                         variables.wrappedValue.removeAll { $0.id == item.id }
                     } label: {
-                        Image(systemName: "minus.circle.fill").foregroundStyle(.secondary)
+                        Image(systemName: "minus.circle.fill").foregroundStyle(.secondary).accessibilityLabel("Remove")
                     }
                     .buttonStyle(.plain)
                 }
@@ -1085,7 +1204,7 @@ private struct IniEditsCard: View {
                             Button {
                                 library.update(gameID) { $0.settings.iniEdits.removeAll { $0.id == edit.id } }
                             } label: {
-                                Image(systemName: "minus.circle.fill").foregroundStyle(.secondary)
+                                Image(systemName: "minus.circle.fill").foregroundStyle(.secondary).accessibilityLabel("Remove")
                             }
                             .buttonStyle(.plain)
                             .help("Remove from the list")

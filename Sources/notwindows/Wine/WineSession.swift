@@ -47,13 +47,23 @@ struct WineSession {
     /// Set when other games share the prefix, so registry settings go to this game's AppDefaults key.
     var scopesRegistryToApp = false
 
-    var environment: [String: String] {
+    /// What tools and installers run with.
+    var environment: [String: String] { environment(measuresFrames: false) }
+
+    /// What the game itself runs with.
+    var launchEnvironment: [String: String] { environment(measuresFrames: logsFrames) }
+
+    /// Whether the game's frame rate ends up in its log. The Steam client isn't a game to measure.
+    var logsFrames: Bool { game.isMeasured && !game.isSteamLauncher }
+
+    private func environment(measuresFrames: Bool) -> [String: String] {
         var env = WineEnvironment.make(
             engine: engine,
             runtime: runtime,
             prefix: game.prefixURL,
             settings: game.settings,
-            cacheDirectory: game.cacheDirectory
+            cacheDirectory: game.cacheDirectory,
+            measuresFrames: measuresFrames
         )
         if let x87Loader { env["ROSETTA_X87_PATH"] = x87Loader.path }
         if game.isSteamGame, let appID = game.steamAppID {
@@ -71,7 +81,7 @@ struct WineSession {
         let status = try await ProcessRunner.run(engine.loader, ["wineboot", "--init"], environment: env, log: log)
         await waitUntilIdle(environment: env)
         guard status == 0, game.isPrefixInitialized else {
-            throw ProcessRunner.Failure(command: "wineboot --init", status: status, output: (try? String(contentsOf: log, encoding: .utf8)) ?? "")
+            throw ProcessRunner.Failure(command: "wineboot --init", status: status, output: LogDiagnostics.readLog(log) ?? "")
         }
     }
 
@@ -83,7 +93,8 @@ struct WineSession {
     /// Imports a .reg document into the prefix with regedit.
     func importRegistry(_ document: String, log: URL) async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("notwindows-\(UUID().uuidString).reg")
-        try document.write(to: file, atomically: true, encoding: .utf8)
+        // regedit takes a file without a byte order mark for the Windows code page, which garbles other letters.
+        try document.write(to: file, atomically: true, encoding: document.allSatisfy(\.isASCII) ? .utf8 : .utf16)
         defer { try? FileManager.default.removeItem(at: file) }
         var env = environment
         env["WINEDEBUG"] = "-all"
@@ -104,7 +115,7 @@ struct WineSession {
         try ProcessRunner.start(
             engine.loader,
             launchArguments(for: executable, arguments: arguments),
-            environment: environment,
+            environment: launchEnvironment,
             directory: directory,
             log: log,
             onExit: onExit
@@ -129,7 +140,8 @@ struct WineSession {
     func registryValue(key: String, name: String) async -> String? {
         var env = environment
         env["WINEDEBUG"] = "-all"
-        guard let output = try? await ProcessRunner.output(engine.loader, ["reg", "query", key, "/v", name], environment: env) else { return nil }
+        guard let output = try? await ProcessRunner.output(engine.loader, ["reg", "query", key, "/v", name], environment: env,
+                                                             includesStandardError: false, timeout: 5) else { return nil }
         return Self.registryValue(named: name, in: output)
     }
 
@@ -147,6 +159,16 @@ struct WineSession {
     /// Blocks until every process in the prefix has exited.
     func waitUntilIdle(environment env: [String: String]? = nil) async {
         _ = try? await ProcessRunner.run(engine.wineserver, ["-w"], environment: env ?? environment)
+    }
+
+    /// Asks the game to quit the way closing its window would, without waiting for it.
+    func requestClose() {
+        guard let executable = game.executableURL else { return }
+        var env = environment
+        env["WINEDEBUG"] = "-all"
+        // Closing Steam's window only hides it.
+        let arguments = game.isSteamLauncher ? [executable.path, "-shutdown"] : ["taskkill", "/IM", executable.lastPathComponent]
+        _ = try? ProcessRunner.start(engine.loader, arguments, environment: env)
     }
 
     func killAll() async {

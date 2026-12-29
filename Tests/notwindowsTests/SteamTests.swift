@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import notwindows
@@ -77,6 +78,20 @@ struct SteamLibraryTests {
         #expect(SteamLibraryScanner.mainExecutable(in: assetto.installDirectory, name: assetto.name)?.lastPathComponent == "AssettoCorsa.exe")
         let halfLife = try #require(apps.first { $0.appID == 70 })
         #expect(halfLife.installDirectory.resolvingSymlinksInPath().path.hasSuffix("external/SteamLibrary/steamapps/common/Half-Life"))
+    }
+}
+
+struct SteamWindowTests {
+    @Test func countsOnlyRealWindows() {
+        func info(_ pid: Int32, layer: Int = 0, width: CGFloat = 1000, height: CGFloat = 700) -> [String: Any] {
+            [kCGWindowOwnerPID as String: pid, kCGWindowLayer as String: layer,
+             kCGWindowBounds as String: CGRect(x: 0, y: 0, width: width, height: height).dictionaryRepresentation]
+        }
+        #expect(SteamWindow.isWindow(info(7), of: [7, 8]))
+        #expect(!SteamWindow.isWindow(info(9), of: [7, 8]))
+        #expect(!SteamWindow.isWindow(info(7, layer: 25), of: [7]))
+        #expect(!SteamWindow.isWindow(info(7, width: 1, height: 1), of: [7]))
+        #expect(!SteamWindow.isWindow([:], of: [7]))
     }
 }
 

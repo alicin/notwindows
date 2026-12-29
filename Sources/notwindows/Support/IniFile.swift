@@ -134,7 +134,8 @@ enum IniEditor {
     }
 
     static func value(in url: URL, section: String, key: String) -> String? {
-        guard let data = try? Data(contentsOf: url), let ini = IniFile(data: data) else { return nil }
-        return ini.value(section: section, key: key)
+        files.value(of: url) { (try? Data(contentsOf: $0)).flatMap(IniFile.init) }?.value(section: section, key: key)
     }
+
+    private static let files = FileCache<IniFile?>()
 }

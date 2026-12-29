@@ -94,26 +94,43 @@ struct SharedSettings: Codable, Equatable {
     }
 }
 
-extension GameLibrary {
-    struct ImportResult {
-        /// The engine the settings asked for, when it isn't installed here.
-        var missingEngine: String?
-        var missingWinetricks: [String] = []
+extension SharedSettings {
+    /// The settings without environment variables and launch arguments that name this Mac's home folder, which holds
+    /// the user's name, and what was left out.
+    func withoutPrivatePaths(home: String = NSHomeDirectory()) -> (settings: SharedSettings, removed: [String]) {
+        // Windows programs see it as Z:\Users\name.
+        func isPrivate(_ text: String) -> Bool {
+            let text = text.replacingOccurrences(of: #"\"#, with: "/")
+            guard let range = text.range(of: home, options: .caseInsensitive) else { return false }
+            return range.upperBound == text.endIndex || !(text[range.upperBound].isLetter || text[range.upperBound].isNumber)
+        }
+        var copy = self
+        var removed: [String] = []
+        copy.settings.environment.removeAll {
+            guard isPrivate($0.value) else { return false }
+            removed.append("the environment variable \($0.key)")
+            return true
+        }
+        if isPrivate(arguments) {
+            copy.arguments = ""
+            removed.append("the launch arguments")
+        }
+        return (copy, removed)
     }
+}
 
+extension GameLibrary {
     func sharedSettings(of id: UUID, note: String? = nil) -> SharedSettings? {
         game(id).map { SharedSettings(game: $0, winetricks: installedWinetricksVerbs(id).sorted(),
-                                      gameEngine: compatReports[id]?.executable?.engineLabel, note: note) }
+                                      gameEngine: compatReports[id]?.executable?.engineLabel, note: note).withoutPrivatePaths().settings }
     }
 
-    /// Takes over another player's settings. The engine is only switched when it's installed, and Steam games keep
-    /// Steam's engine.
-    @discardableResult
-    func importSettings(_ shared: SharedSettings, into id: UUID) -> ImportResult {
-        guard let game = game(id) else { return ImportResult() }
-        var result = ImportResult()
+    /// Takes over another player's settings, as `review` lists them. The engine is only switched when it's installed,
+    /// and Steam games keep Steam's engine.
+    func importSettings(_ shared: SharedSettings, into id: UUID) {
+        guard let game = game(id) else { return }
+        let shared = shared.sanitized().settings
         let engine = shared.engine.flatMap { name in engines.isInstalled(name) ? name : nil }
-        if let name = shared.engine, engine == nil, !game.isSteamGame { result.missingEngine = Engine.displayName(for: name) }
         update(id) {
             $0.settings = shared.settings
             // .ini changes are made again on this Mac, where the files may not exist yet.
@@ -122,8 +139,5 @@ extension GameLibrary {
             if !game.isSteamGame, shared.engine == nil || engine != nil { $0.engineName = engine }
         }
         applyIniEdits(id)
-        let installed = installedWinetricksVerbs(id)
-        result.missingWinetricks = shared.winetricks.filter { !installed.contains($0) }
-        return result
     }
 }

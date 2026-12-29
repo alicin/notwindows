@@ -7,8 +7,8 @@ struct SidebarView: View {
 
     private var filteredGames: [Game] {
         let query = navigation.searchText.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else { return library.games }
-        return library.games.filter { $0.name.localizedCaseInsensitiveContains(query) }
+        guard !query.isEmpty else { return library.shownGames }
+        return library.shownGames.filter { $0.name.localizedCaseInsensitiveContains(query) }
     }
 
     /// Running games, most recently started first.
@@ -28,7 +28,7 @@ struct SidebarView: View {
         List(selection: $navigation.selection) {
             Section {
                 SmartListRow(filter: .all, isSelected: navigation.selection == .allGames)
-                    .badge(library.games.count)
+                    .badge(library.shownGames.count)
                     .tag(SidebarItem.allGames)
                 SmartListRow(filter: .favorites, isSelected: navigation.selection == .favorites)
                     .tag(SidebarItem.favorites)
@@ -180,11 +180,14 @@ private struct SidebarGameRow: View {
                 case .running:
                     PixelInvader()
                         .help("Running")
+                        .accessibilityElement()
+                        .accessibilityLabel("Running")
                         .transition(.scale.combined(with: .opacity))
                 case .preparing:
-                    ProgressView().controlSize(.mini)
+                    ProgressView().controlSize(.mini).accessibilityLabel("Starting")
                 case .idle where game.isFavorite:
                     Image(systemName: "star.fill")
+                        .accessibilityLabel("Favorite")
                         .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(.yellow)
                         .transition(.scale.combined(with: .opacity))
@@ -265,6 +268,7 @@ private struct NowPlayingCard: View {
                 if running.count == 1 { library.stop(lead.id) } else { library.stopAll() }
             } label: {
                 Image(systemName: "stop.fill")
+                    .accessibilityLabel(running.count == 1 ? "Stop \(lead.name)" : "Stop All")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(.white)
                     .frame(width: 28, height: 28)
@@ -286,6 +290,9 @@ private struct NowPlayingCard: View {
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .onHover { h in withAnimation(.smooth(duration: 0.4)) { hovering = h } }
         .onTapGesture { navigation.selection = .game(lead.id) }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Now playing: \(running.map(\.name).formatted(.list(type: .and)))")
+        .accessibilityAction(named: "Show \(lead.name)") { navigation.selection = .game(lead.id) }
         .contextMenu { GameContextMenu(game: lead) }
     }
 }
@@ -342,35 +349,56 @@ struct GameContextMenu: View {
                 NSWorkspace.shared.activateFileViewerSelecting([exe])
             }
         }
+        Button("Create Shortcut App…", systemImage: "arrow.up.forward.app") { library.createShortcut(for: game.id) }
+            .disabled(game.executablePath.isEmpty)
+        Menu("Cover", systemImage: "photo") { CoverMenu(game: game) }
         Divider()
-        Button("Remove from Library…", systemImage: "trash", role: .destructive) {
-            RemoveGameConfirmation.present(game: game, library: library) {
-                if navigation.selection == .game(game.id) { navigation.selection = .allGames }
-            }
+        if !game.isSteamLauncher, game.libraryStatus != .uninstalled {
+            Button("Uninstall…", systemImage: "xmark.bin", role: .destructive) { UninstallConfirmation.present(game: game, library: library, onRemoved: leave) }
+                .disabled(state.isBusy || game.executablePath.isEmpty)
         }
+        if game.libraryStatus == .hidden {
+            Button("Show in Library", systemImage: "eye") { library.setHidden(false, for: game.id) }
+        } else if game.isSteamGame {
+            // Steam's list would bring a removed game right back.
+            Button("Hide from Library", systemImage: "eye.slash") {
+                library.setHidden(true, for: game.id)
+                leave()
+            }
+            .disabled(state.isBusy)
+        } else {
+            removeButton
+        }
+    }
+
+    private var removeButton: some View {
+        Button("Remove from Library…", systemImage: "trash", role: .destructive) {
+            RemoveGameConfirmation.present(game: game, library: library, onRemoved: leave)
+        }
+    }
+
+    /// Closes the page of a game that left the library.
+    private func leave() {
+        if navigation.selection == .game(game.id) { navigation.selection = .allGames }
     }
 }
 
-enum RemoveGameConfirmation {
-    @MainActor
-    static func present(game: Game, library: GameLibrary, onRemoved: () -> Void) {
-        let alert = NSAlert()
-        alert.messageText = "Remove “\(game.name)”?"
-        let guests = game.externalPrefixPath == nil ? library.prefixMates(of: game).map(\.name) : []
-        if !guests.isEmpty {
-            alert.informativeText = "This game's notwindows settings will be moved to the Trash. Its Windows prefix stays, because \(guests.formatted(.list(type: .and))) \(guests.count == 1 ? "uses" : "use") it."
-        } else if game.externalPrefixPath == nil {
-            alert.informativeText = "The game's Windows prefix, including everything installed in it, will be moved to the Trash."
-        } else if game.externalPrefixPath?.contains(".app/") == true {
-            alert.informativeText = "This game's notwindows settings will be moved to the Trash. The imported wrapper is left untouched."
-        } else {
-            alert.informativeText = "This game's notwindows settings will be moved to the Trash. The prefix it runs in is left untouched."
+/// Choosing a cover, for the menus that have it.
+struct CoverMenu: View {
+    @Environment(GameLibrary.self) private var library
+    let game: Game
+
+    var body: some View {
+        Button("Choose Cover…", systemImage: "photo") {
+            if let url = Panels.chooseFile(message: "Choose a cover for \(game.name)", types: [.image]), let data = try? Data(contentsOf: url) {
+                library.setCover(data, for: game.id)
+            }
         }
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        library.remove(game)
-        onRemoved()
+        if game.coverChoice != .automatic {
+            Button("Use Steam's Cover", systemImage: "arrow.uturn.backward") { library.resetCover(.automatic, for: game.id) }
+        }
+        if library.covers[game.id] != nil {
+            Button("Show the Icon Instead", systemImage: "app") { library.resetCover(.none, for: game.id) }
+        }
     }
 }

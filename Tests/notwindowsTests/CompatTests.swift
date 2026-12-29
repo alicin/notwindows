@@ -100,6 +100,14 @@ struct MatchingTests {
         #expect(TitleMatcher.score("Fallout: New Vegas", "FalloutNV") < 0.75)
         #expect(TitleMatcher.score("Diablo II", "Diablo 2") == 1)
         #expect(TitleMatcher.score("Hollow Knight", "Stardew Valley") == 0)
+        #expect(TitleMatcher.score("Diablo", "Diablo IV") < 0.75)
+        #expect(TitleMatcher.score("Left 4 Dead", "Left 4 Dead 2") < 0.75)
+        #expect(TitleMatcher.score("Trackmania", "Trackmania (2020)") >= 0.75)
+        #expect(TitleMatcher.score("Dark Souls", "Dark Souls I Remastered") >= 0.75)
+        #expect(TitleMatcher.score("StardewValley", "Stardew Valley") == 1)
+        #expect(TitleMatcher.score("iRacing", "iracing") >= 0.98)
+        #expect(TitleMatcher.score("DiRT Rally", "Dirt Rally") >= 0.98)
+        #expect(TitleMatcher.tokens("StardewValley") == ["stardew", "valley"])
     }
 
     @Test func parsesUMUDatabaseWithQuotedFields() {

@@ -18,6 +18,8 @@ final class AppNavigation {
     var selection: SidebarItem? = .allGames
     var addGameMode: AddGameMode?
     var searchText = ""
+    /// Which games All Games lists.
+    var scope = LibraryScope.installed
 
     /// Adds dropped or opened files: executables become games, .app bundles are imported as wrappers.
     func open(_ urls: [URL], into library: GameLibrary) {
@@ -26,6 +28,8 @@ final class AppNavigation {
                 if url.host == "open-url",
                    let link = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "url" })?.value {
                     library.openForwardedLink(link)
+                } else if let game = library.openLaunchLink(url) {
+                    selection = .game(game.id)
                 }
                 continue
             }
@@ -55,9 +59,63 @@ final class AppNavigation {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var openFiles: (([URL]) -> Void)?
+    var library: GameLibrary?
     private var pending: [URL] = []
+
+    /// Before there is a window, so none opens in the other appearance first.
+    func applicationWillFinishLaunching(_ notification: Notification) { Appearance.saved.apply() }
+
+    /// Closing the window mustn't end the sessions being timed.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let library, !library.busyGames.isEmpty else { return .terminateNow }
+        let names = library.busyGames.map(\.name)
+        let alert = NSAlert()
+        alert.messageText = names.count == 1 ? "\(names[0]) is still running" : "\(names.count) games are still running"
+        alert.informativeText = "\(names.count == 1 ? "" : names.formatted(.list(type: .and)) + ". ")"
+            + "If you leave \(names.count == 1 ? "it" : "them") running, notwindows picks up again when you next open it. An installation in progress is best left to finish."
+        alert.addButton(withTitle: "Stop and Quit")
+        alert.addButton(withTitle: "Leave Running")
+        alert.addButton(withTitle: "Cancel")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            Task {
+                await library.stopAllBeforeQuitting()
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        case .alertSecondButtonReturn:
+            library.saveHeartbeats()
+            return .terminateNow
+        default:
+            return .terminateCancel
+        }
+    }
+
+    /// The games played last, to start from the Dock.
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        guard let library else { return nil }
+        let menu = NSMenu()
+        for game in library.recentGames.prefix(5) {
+            let isBusy = library.state(of: game.id).isBusy
+            let item = NSMenuItem(title: isBusy ? "Stop \(game.name)" : game.name, action: #selector(playOrStop(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = game.id
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc private func playOrStop(_ item: NSMenuItem) {
+        guard let library, let id = item.representedObject as? UUID else { return }
+        if library.state(of: id).isBusy { library.stop(id) } else { library.play(id) }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) { library?.flushEdits() }
 
     func application(_ application: NSApplication, open urls: [URL]) {
         if let openFiles { openFiles(urls) } else { pending += urls }
@@ -96,6 +154,7 @@ struct NotWindowsApp: App {
                 .frame(minWidth: 860, minHeight: 560)
                 .onAppear {
                     appDelegate.openFiles = { urls in navigation.open(urls, into: library) }
+                    appDelegate.library = library
                     appDelegate.flush()
                     #if DEBUG || DEBUG_HOOKS
                     DebugSnapshots.install(library: library, navigation: navigation)

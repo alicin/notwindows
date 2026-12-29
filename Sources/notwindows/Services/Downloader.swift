@@ -1,10 +1,10 @@
 import Foundation
 
 enum Downloader {
-    /// Downloads `url` into the downloads folder, reporting progress in 0...1.
+    /// Downloads `url` into the downloads folder, reporting progress in 0...1. Cancelling the task stops it.
     static func download(_ url: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
-        let delegate = ProgressDelegate(progress: progress)
-        let (temp, response) = try await URLSession.shared.download(from: url, delegate: delegate)
+        let (temp, response) = try await FileDownload(progress: progress).run(url)
+        defer { try? FileManager.default.removeItem(at: temp) }
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey: "Download failed (HTTP \(http.statusCode)): \(url.lastPathComponent)"])
         }
@@ -52,11 +52,31 @@ enum Downloader {
     }
 }
 
-private final class ProgressDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    let progress: @Sendable (Double) -> Void
+/// One download. The async URLSession calls never report progress, so this uses a session with a delegate.
+private final class FileDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let progress: @Sendable (Double) -> Void
     private var lastReported = -1.0
+    private var file: Result<URL, Error>?
+    private var continuation: CheckedContinuation<(URL, URLResponse), Error>?
 
     init(progress: @escaping @Sendable (Double) -> Void) { self.progress = progress }
+
+    /// Returns a temporary file the caller has to move or delete.
+    func run(_ url: URL) async throws -> (URL, URLResponse) {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        let session = URLSession(configuration: .default, delegate: self, delegateQueue: queue)
+        defer { session.finishTasksAndInvalidate() }
+        let task = session.downloadTask(with: url)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                self.continuation = continuation
+                task.resume()
+            }
+        } onCancel: {
+            task.cancel()
+        }
+    }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
                     totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
@@ -68,5 +88,28 @@ private final class ProgressDelegate: NSObject, URLSessionDownloadDelegate, @unc
         }
     }
 
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        // The file is gone once this returns.
+        let kept = FileManager.default.temporaryDirectory.appendingPathComponent("notwindows-\(UUID().uuidString)")
+        file = Result {
+            try FileManager.default.moveItem(at: location, to: kept)
+            return kept
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        defer { continuation = nil }
+        if let error {
+            continuation?.resume(throwing: error)
+        } else if let response = task.response, let file {
+            continuation?.resume(with: file.map { ($0, response) })
+        } else {
+            continuation?.resume(throwing: URLError(.badServerResponse))
+        }
+    }
+}
+
+extension Error {
+    /// Whether this is the player's own doing rather than something to report.
+    var isCancellation: Bool { self is CancellationError || (self as? URLError)?.code == .cancelled }
 }

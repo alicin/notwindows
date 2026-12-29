@@ -66,34 +66,28 @@ extension GameLibrary {
 
     // MARK: Running side by side
 
-    /// Fragment of the game's Windows command lines that tells its processes apart from others in the prefix.
-    func processFragment(for game: Game) -> String? {
-        if game.isSteamGame {
-            guard let folder = game.installDirectory.map({ URL(fileURLWithPath: $0).lastPathComponent }) else { return nil }
-            return "/steamapps/common/\(folder)/"
-        }
+    /// The folder, or single file at the top of C:, whose programs are the game's; tells its processes apart from
+    /// others in the prefix.
+    func processTarget(for game: Game) -> URL? {
+        if game.isSteamGame { return game.installDirectory.map { URL(fileURLWithPath: $0, isDirectory: true) } }
         guard let executable = game.executableURL?.standardizedFileURL else { return nil }
-        let folder = executable.deletingLastPathComponent().path
-        let drive = game.driveC.standardizedFileURL.path
-        let relative = folder.hasPrefix(drive + "/") ? String(folder.dropFirst(drive.count)) : folder
-        return relative.isEmpty ? "/" + executable.lastPathComponent : relative + "/"
+        let folder = executable.deletingLastPathComponent()
+        return Self.key(folder) == Self.key(game.driveC) ? executable : folder
     }
 
-    /// Waits until no process matching `fragment` is left. Another program keeps the prefix's Wine server alive,
-    /// so `wineserver -w` can't tell when this one is done.
-    func waitForExit(matching fragment: String) async {
+    /// Waits until nothing in the prefix runs from `target` any more. Another program keeps the prefix's Wine server
+    /// alive, so `wineserver -w` can't tell when this one is done.
+    func waitForExit(in prefix: URL, from target: URL?) async {
         var misses = 0
         while misses < 2 {
             try? await Task.sleep(for: .seconds(3))
-            misses = await WineProcesses.matching(fragment).isEmpty ? misses + 1 : 0
+            misses = await WineProcesses.running(in: prefix, from: target).isEmpty ? misses + 1 : 0
         }
     }
 
-    func killProcesses(of game: Game) {
-        guard let fragment = processFragment(for: game) else { return }
-        Task {
-            for pid in await WineProcesses.matching(fragment) { kill(pid, SIGKILL) }
-        }
+    func killProcesses(of game: Game) async {
+        guard let target = processTarget(for: game) else { return }
+        for process in await WineProcesses.running(in: game.prefixURL, from: target) { kill(process.pid, SIGKILL) }
     }
 
     // MARK: Removing

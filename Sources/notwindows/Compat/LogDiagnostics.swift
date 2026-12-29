@@ -98,6 +98,23 @@ enum LogDiagnostics {
         path.replacingOccurrences(of: #"\\"#, with: "\\").split(separator: "\\").last.map(String.init) ?? path
     }
 
+    /// The last lines of a log, at most `limit` bytes of them, without those that measuring the frame rate adds.
+    static func readTail(_ url: URL, limit: Int) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        let start = size > UInt64(limit) ? size - UInt64(limit) : 0
+        try? handle.seek(toOffset: start)
+        guard let data = try? handle.read(upToCount: limit) else { return size == 0 ? "" : nil }
+        // Starting partway in, the first line is cut off.
+        func whole(_ data: Data) -> Data { data.firstIndex(of: UInt8(ascii: "\n")).map { Data(data[data.index(after: $0)...]) } ?? data }
+        let tail = FrameLog.removingLines(from: start == 0 ? data : whole(data))
+        guard start > 0, tail.count < data.count / 2, let all = try? Data(contentsOf: url) else { return String(decoding: tail, as: UTF8.self) }
+        // Those lines had crowded out most of the others.
+        let rest = FrameLog.removingLines(from: all)
+        return String(decoding: rest.count > limit ? whole(rest.suffix(limit)) : rest, as: UTF8.self)
+    }
+
     /// The start and end of a long log, where load failures and crashes show up.
     static func readLog(_ url: URL, limit: Int = 4 << 20) -> String? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }

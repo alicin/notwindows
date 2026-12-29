@@ -53,8 +53,47 @@ enum LibrarySort: String, CaseIterable, Identifiable {
     }
 }
 
+/// Which of the library's games All Games lists.
+enum LibraryScope: String, CaseIterable, Identifiable {
+    case installed, steam, other, attention, hidden
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .installed: "All Installed"
+        case .steam: "Steam Games"
+        case .other: "Not from Steam"
+        case .attention: "Needs Attention"
+        case .hidden: "Hidden"
+        }
+    }
+}
+
+enum LibraryLayout: String { case grid, list }
+
+extension GameLibrary {
+    func games(in scope: LibraryScope) -> [Game] {
+        switch scope {
+        case .installed: shownGames
+        case .steam: shownGames.filter(\.isSteamGame)
+        case .other: shownGames.filter { !$0.isSteamGame }
+        case .attention: shownGames.filter { attention($0) != nil }
+        case .hidden: games.filter { $0.libraryStatus == .hidden }
+        }
+    }
+
+    /// What keeps a game from playing, or went wrong last time.
+    func attention(_ game: Game) -> String? {
+        guard let executable = game.executableURL else { return "Needs an executable" }
+        if !executable.exists { return "Its executable is missing" }
+        if engine(of: game) == nil { return "Its Wine engine isn't installed" }
+        if game.lastSession?.isQuickCrash == true { return "Quit right after starting" }
+        return nil
+    }
+}
+
 /// Recently played games grouped by day, with Finder's Recents headings.
-private struct RecentSection {
+struct RecentSection {
     let title: String
     var games: [Game]
     let offset: Int
@@ -72,12 +111,13 @@ private struct RecentSection {
         return sections
     }
 
-    private static func heading(for date: Date, now: Date, calendar: Calendar) -> String {
-        if calendar.isDateInToday(date) { return "Today" }
-        if calendar.isDateInYesterday(date) { return "Yesterday" }
+    static func heading(for date: Date, now: Date, calendar: Calendar) -> String {
         let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? .max
-        if days < 7 { return "Previous 7 Days" }
-        if days < 30 { return "Previous 30 Days" }
+        if days <= 0 { return "Today" }
+        if days == 1 { return "Yesterday" }
+        // "Previous 7 Days" counts the seven days before today, as Finder does.
+        if days <= 7 { return "Previous 7 Days" }
+        if days <= 30 { return "Previous 30 Days" }
         return "Earlier"
     }
 }
@@ -90,9 +130,17 @@ struct LibraryGridView: View {
 
     let filter: LibraryFilter
     @AppStorage("librarySort") private var sort = LibrarySort.name
+    @AppStorage("libraryLayout") private var layout = LibraryLayout.grid
+    /// The game the arrow keys are on.
+    @State private var highlighted: UUID?
+    @State private var width: CGFloat = 0
+    @FocusState private var isFocused: Bool
+
+    private static let cardWidth: CGFloat = 168
+    private static let cardSpacing: CGFloat = 24
 
     private var games: [Game] {
-        var result = library.games
+        var result = filter == .all ? library.games(in: navigation.scope) : library.shownGames
         switch filter {
         case .all: result = sort.sorted(result)
         case .favorites: result = sort.sorted(result.filter(\.isFavorite))
@@ -107,19 +155,64 @@ struct LibraryGridView: View {
 
     /// The game shown in the "Continue playing" banner: whatever is running, else the most recently played.
     private var featured: Game? {
-        guard filter == .all, navigation.searchText.isEmpty, library.games.count > 1 else { return nil }
+        guard filter == .all, navigation.scope == .installed, navigation.searchText.isEmpty, library.shownGames.count > 1 else { return nil }
         if let running = library.games.first(where: { library.state(of: $0.id).isRunning }) { return running }
-        return library.games.filter { $0.lastPlayedAt != nil && !$0.executablePath.isEmpty }
-            .max { ($0.lastPlayedAt ?? .distantPast) < ($1.lastPlayedAt ?? .distantPast) }
+        return library.recentGames.first
     }
 
     private var needsSetup: Bool {
         runtime.current == nil || engines.installed.isEmpty || !runtime.isRosettaInstalled
     }
 
+    /// The games as they're laid out, for moving through them with the arrow keys.
+    private var rows: [[UUID]] {
+        let sections = filter == .recent ? RecentSection.group(games).map { $0.games.map(\.id) } : [games.map(\.id)]
+        return GridNavigation.rows(sections, columns: layout == .list ? 1
+            : GridNavigation.columns(width: width, minimum: Self.cardWidth, spacing: Self.cardSpacing))
+    }
+
+    private func move(_ direction: MoveCommandDirection, _ proxy: ScrollViewProxy) {
+        highlighted = GridNavigation.move(from: highlighted, direction, in: rows)
+        if let highlighted { withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(highlighted) } }
+    }
+
+    private func keyPress(_ press: KeyPress, _ proxy: ScrollViewProxy) -> KeyPress.Result {
+        switch press.key {
+        case .leftArrow: move(.left, proxy)
+        case .rightArrow: move(.right, proxy)
+        case .upArrow: move(.up, proxy)
+        case .downArrow: move(.down, proxy)
+        case .return:
+            guard let highlighted else { return .ignored }
+            navigation.selection = .game(highlighted)
+        case .space:
+            guard let highlighted, library.state(of: highlighted) == .idle else { return .ignored }
+            library.play(highlighted)
+        default: return .ignored
+        }
+        return .handled
+    }
+
     var body: some View {
-        ScrollView {
+        ScrollViewReader { proxy in
+            page
+                // `.edit` takes focus from Tab and clicks even when macOS's keyboard navigation is off.
+                .focusable(interactions: .edit)
+                .focusEffectDisabled()
+                .focused($isFocused)
+                .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return, .space], phases: [.down, .repeat]) { keyPress($0, proxy) }
+                .onChange(of: isFocused) { _, focused in
+                    if focused, highlighted == nil { highlighted = rows.first?.first }
+                }
+        }
+    }
+
+    private var page: some View {
+        let games = games, featured = featured
+        return ScrollView {
             VStack(alignment: .leading, spacing: 26) {
+                ForEach(filter == .all ? library.updateNotices : []) { UpdateBanner(notice: $0) }
+
                 if needsSetup {
                     SetupView()
                         .transition(.move(edge: .top).combined(with: .opacity))
@@ -138,6 +231,7 @@ struct LibraryGridView: View {
                         VStack(alignment: .leading, spacing: 14) {
                             Text(section.title)
                                 .font(.title2.bold())
+                                .accessibilityAddTraits(.isHeader)
                             grid(section.games, startIndex: section.offset)
                         }
                     }
@@ -146,11 +240,13 @@ struct LibraryGridView: View {
                         if featured != nil {
                             Text("Library")
                                 .font(.title2.bold())
+                                .accessibilityAddTraits(.isHeader)
                         }
                         grid(games)
                     }
                 }
             }
+            .background { GeometryReader { proxy in Color.clear.onChange(of: proxy.size.width, initial: true) { width = proxy.size.width } } }
             // 20pt matches the navigation title's inset, so the content lines up under it.
             .padding(20)
             .animation(.smooth(duration: 0.35), value: needsSetup)
@@ -158,8 +254,31 @@ struct LibraryGridView: View {
             .animation(.spring(response: 0.4, dampingFraction: 0.85), value: games.map(\.id))
         }
         .navigationTitle(filter.title)
-        .navigationSubtitle(games.isEmpty ? "" : "\(games.count) game\(games.count == 1 ? "" : "s")")
+        .navigationSubtitle([filter == .all && navigation.scope != .installed ? navigation.scope.title : nil,
+                             games.isEmpty ? nil : "\(games.count) game\(games.count == 1 ? "" : "s")"].compactMap { $0 }.joined(separator: " · "))
         .toolbar {
+            ToolbarItem {
+                Picker("Layout", selection: $layout) {
+                    Label("Grid", systemImage: "square.grid.2x2").tag(LibraryLayout.grid)
+                    Label("List", systemImage: "list.bullet").tag(LibraryLayout.list)
+                }
+                .pickerStyle(.segmented)
+                .help("Show games as a grid or a list")
+            }
+            if filter == .all {
+                ToolbarItem {
+                    @Bindable var navigation = navigation
+                    Menu {
+                        Picker("Show", selection: $navigation.scope) {
+                            ForEach(LibraryScope.allCases) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.inline)
+                    } label: {
+                        Label("Filter", systemImage: navigation.scope == .installed ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                    }
+                    .help("Showing \(navigation.scope.title.lowercased())")
+                }
+            }
             if filter != .recent {
                 ToolbarItem {
                     Menu {
@@ -176,11 +295,21 @@ struct LibraryGridView: View {
         }
     }
 
+    @ViewBuilder
     private func grid(_ games: [Game], startIndex: Int = 0) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 168, maximum: 210), spacing: 24)], spacing: 28) {
-            ForEach(Array(games.enumerated()), id: \.element.id) { index, game in
-                GameCard(game: game, showsPlaytime: filter != .recent && sort == .playtime)
-                    .staggeredAppear(startIndex + index, id: game.id)
+        if layout == .list {
+            LazyVStack(spacing: 2) {
+                ForEach(games) { game in
+                    GameRow(game: game, isHighlighted: isFocused && highlighted == game.id).id(game.id)
+                }
+            }
+        } else {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: Self.cardWidth, maximum: 210), spacing: Self.cardSpacing)], spacing: 28) {
+                ForEach(Array(games.enumerated()), id: \.element.id) { index, game in
+                    GameCard(game: game, showsPlaytime: filter != .recent && sort == .playtime, isHighlighted: isFocused && highlighted == game.id)
+                        .staggeredAppear(startIndex + index, id: game.id)
+                        .id(game.id)
+                }
             }
         }
     }
@@ -188,6 +317,14 @@ struct LibraryGridView: View {
     @ViewBuilder
     private var emptyState: some View {
         switch filter {
+        case .all where navigation.searchText.isEmpty && navigation.scope != .installed:
+            ContentUnavailableView {
+                Label(navigation.scope == .attention ? "Nothing Needs Attention" : "No Games Here", systemImage: navigation.scope == .attention ? "checkmark.circle" : "line.3.horizontal.decrease.circle")
+            } description: {
+                Text("The library is showing \(navigation.scope.title.lowercased()).")
+            } actions: {
+                Button("Show All Installed") { navigation.scope = .installed }
+            }
         case .all where navigation.searchText.isEmpty:
             ContentUnavailableView {
                 Label {
@@ -293,6 +430,9 @@ struct FeaturedGameBanner: View {
         .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .onHover { h in withAnimation(.smooth(duration: 0.5)) { hovering = h } }
         .onTapGesture { navigation.selection = .game(game.id) }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(game.name)
+        .accessibilityAction(named: "Show \(game.name)") { navigation.selection = .game(game.id) }
         .contextMenu { GameContextMenu(game: game) }
     }
 }
@@ -331,6 +471,7 @@ struct PlayControl: View {
                 .frame(height: 38)
                 .background(.thinMaterial, in: Capsule())
                 .transition(.scale(scale: 0.9).combined(with: .opacity))
+                PillButton(title: "Cancel") { library.stop(game.id) }
             case .running(let since):
                 Button { library.stop(game.id) } label: {
                     Label("Stop", systemImage: "stop.fill")
@@ -352,6 +493,25 @@ struct PlayControl: View {
     }
 }
 
+/// A quiet button next to Play.
+struct PillButton: View {
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.callout.weight(.medium))
+                .fixedSize()
+                .padding(.horizontal, 16)
+                .frame(height: 38)
+                .background(.thinMaterial, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 // MARK: - Card
 
 struct GameCard: View {
@@ -359,7 +519,9 @@ struct GameCard: View {
     @Environment(AppNavigation.self) private var navigation
     let game: Game
     var showsPlaytime = false
+    var isHighlighted = false
     @State private var isHovering = false
+    @State private var isDropTargeted = false
     @State private var playBounce = 0
 
     var body: some View {
@@ -370,10 +532,25 @@ struct GameCard: View {
         VStack(alignment: .leading, spacing: 10) {
             ZStack {
                 ArtworkBackground(backdrop: library.backdrops[game.id], palette: palette)
-                GameIconView(icon: icon, size: 88)
-                    .shadow(color: .black.opacity(0.4), radius: isHovering ? 16 : 9, y: isHovering ? 10 : 4)
-                    .scaleEffect(isHovering ? 1.08 : 1)
-                    .offset(y: isHovering && state == .idle ? -6 : 0)
+                if let cover = library.covers[game.id] {
+                    // Whole, since titles sit at the edges of box art.
+                    Color.clear.overlay {
+                        Image(nsImage: cover)
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fit)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.white.opacity(0.15)))
+                    }
+                    .padding(12)
+                    .shadow(color: .black.opacity(0.45), radius: isHovering ? 16 : 9, y: isHovering ? 10 : 4)
+                    .scaleEffect(isHovering ? 1.03 : 1)
+                } else {
+                    GameIconView(icon: icon, size: 88)
+                        .shadow(color: .black.opacity(0.4), radius: isHovering ? 16 : 9, y: isHovering ? 10 : 4)
+                        .scaleEffect(isHovering ? 1.08 : 1)
+                        .offset(y: isHovering && state == .idle ? -6 : 0)
+                }
 
                 if isHovering || state.isBusy {
                     LinearGradient(colors: [.clear, .black.opacity(0.45)], startPoint: .center, endPoint: .bottom)
@@ -394,6 +571,9 @@ struct GameCard: View {
             }
             .overlay {
                 if state.isRunning { RunningGlow() }
+            }
+            .overlay {
+                if isHighlighted || isDropTargeted { RoundedRectangle(cornerRadius: 21, style: .continuous).inset(by: -4).strokeBorder(Color.accentColor, lineWidth: 3) }
             }
             .overlay(alignment: .topLeading) {
                 if game.isSteamGame {
@@ -444,9 +624,18 @@ struct GameCard: View {
         }
         .contentShape(Rectangle())
         .onHover { hovering in withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) { isHovering = hovering } }
-        .onTapGesture(count: 2) { library.play(game.id) }
+        // Waiting to see whether a click becomes a double click would delay every click.
         .onTapGesture { navigation.selection = .game(game.id) }
+        .gameAccessibility(game, state: state)
         .contextMenu { GameContextMenu(game: game) }
+        .onDrop(of: [.image], isTargeted: $isDropTargeted) { providers in
+            // Finder offers pictures as data too. Anything else, such as an .exe, is for the window.
+            _ = providers.first?.loadDataRepresentation(for: .image) { data, _ in
+                guard let data else { return }
+                Task { @MainActor in library.setCover(data, for: game.id) }
+            }
+            return true
+        }
         .animation(.spring(response: 0.4, dampingFraction: 0.8), value: state)
         .animation(.spring(response: 0.35, dampingFraction: 0.6), value: game.isFavorite)
         .help(game.name)
@@ -472,10 +661,18 @@ struct GameCard: View {
             .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
             .disabled(game.executablePath.isEmpty)
         case .preparing:
-            ProgressView()
-                .controlSize(.small)
-                .padding(8)
-                .background(.ultraThinMaterial, in: Circle())
+            Button { library.stop(game.id) } label: {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Cancel").font(.callout.weight(.semibold))
+                }
+                .padding(.horizontal, 14)
+                .frame(height: 30)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .background(.ultraThinMaterial, in: Capsule())
+            .help("Cancel")
         case .running:
             Button { library.stop(game.id) } label: {
                 Label("Stop", systemImage: "stop.fill")
@@ -488,4 +685,93 @@ struct GameCard: View {
             .help("Stop")
         }
     }
+}
+
+// MARK: - Row
+
+/// A game in the library's compact list.
+struct GameRow: View {
+    @Environment(GameLibrary.self) private var library
+    @Environment(AppNavigation.self) private var navigation
+    let game: Game
+    var isHighlighted = false
+    @State private var isHovering = false
+
+    var body: some View {
+        let state = library.state(of: game.id)
+        HStack(spacing: 12) {
+            GameIconView(icon: library.icons[game.id], size: 28)
+            HStack(spacing: 6) {
+                Text(game.name).lineLimit(1)
+                if game.isFavorite { Image(systemName: "star.fill").font(.caption2).foregroundStyle(.yellow) }
+                if game.isSteamGame { Image(systemName: "cloud.fill").font(.caption2).foregroundStyle(.secondary).help("Steam") }
+            }
+            Spacer(minLength: 12)
+            Text(state.status(of: game))
+                .foregroundStyle(state.isRunning ? .green : .primary)
+                .lineLimit(1)
+                .frame(width: 150, alignment: .trailing)
+            Text(game.totalPlaytime > 0 ? Format.playtime(game.totalPlaytime) : "—")
+                .monospacedDigit()
+                .frame(width: 110, alignment: .trailing)
+            Button { state.isBusy ? library.stop(game.id) : library.play(game.id) } label: {
+                Image(systemName: state.isRunning ? "stop.fill" : state.isBusy ? "xmark" : "play.fill")
+                    .frame(width: 26, height: 26)
+                    .background(.quaternary, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(game.executablePath.isEmpty)
+            .opacity(isHovering || isHighlighted || state.isBusy ? 1 : 0)
+            .help(state.isRunning ? "Stop" : state.isBusy ? "Cancel" : "Play")
+        }
+        .font(.callout)
+        .foregroundStyle(.primary, .secondary)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background((isHovering ? Color.primary.opacity(0.06) : .clear), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay { if isHighlighted { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.accentColor, lineWidth: 2) } }
+        .contentShape(Rectangle())
+        .onHover { isHovering = $0 }
+        .onTapGesture { navigation.selection = .game(game.id) }
+        .gameAccessibility(game, state: state)
+        .contextMenu { GameContextMenu(game: game) }
+    }
+}
+
+private extension RunState {
+    /// What the game is doing, or when it last ran.
+    func status(of game: Game) -> String {
+        switch self {
+        case .running: "Playing now"
+        case .preparing(let message): message
+        case .idle: game.executablePath.isEmpty ? "Needs an executable" : Format.relative(game.lastPlayedAt)
+        }
+    }
+}
+
+private struct GameAccessibility: ViewModifier {
+    @Environment(GameLibrary.self) private var library
+    @Environment(AppNavigation.self) private var navigation
+    let game: Game
+    let state: RunState
+
+    func body(content: Content) -> some View {
+        let play = state.isRunning ? "Stop" : state.isBusy ? "Cancel" : "Play"
+        content
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(game.name)
+            .accessibilityValue(value)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { navigation.selection = .game(game.id) }
+            .accessibilityAction(named: play) { state.isBusy ? library.stop(game.id) : library.play(game.id) }
+    }
+
+    private var value: String {
+        [state.status(of: game), game.isFavorite ? "Favorite" : nil, game.isSteamGame ? "Steam" : nil].compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
+private extension View {
+    /// Reads a game as one button that opens it, with Play or Stop as an extra action.
+    func gameAccessibility(_ game: Game, state: RunState) -> some View { modifier(GameAccessibility(game: game, state: state)) }
 }
